@@ -1,0 +1,439 @@
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using UnityEngine;
+
+namespace UnityVolumeRendering
+{
+    public static class VolumeSTCubeRuntimeLoader
+    {
+        public static VolumeSTCubeView LoadRawDataset(VolumeSTCubeData data, VolumeSTCubeConfig config)
+        {
+            GameObject root = new GameObject($"VolumeSTCubeView_{config.viewId}");
+            GameObject parent = root;
+
+            if (config.autoGroupUnderVolumeController)
+            {
+                GameObject controller = GameObject.Find("VolumeController");
+                if (controller == null)
+                    controller = new GameObject("VolumeController");
+
+                root.transform.SetParent(controller.transform, false);
+            }
+
+            List<GameObject> createdObjects = new List<GameObject>();
+
+            for (int i = 0; i < data.rawFilePaths.Count; i++)
+            {
+                string rawPath = data.rawFilePaths[i];
+                if (string.IsNullOrEmpty(rawPath) || !File.Exists(rawPath))
+                {
+                    Debug.LogError($"VolumeSTCubeRuntimeLoader.LoadRawDataset failed: raw file does not exist: {rawPath}");
+                    DestroyGameObject(root);
+                    return null;
+                }
+
+                string iniPath = ResolveIniPath(data, rawPath, i);
+                DatasetIniData iniData = DatasetIniReader.ParseIniFile(iniPath);
+                if (iniData == null)
+                {
+                    Debug.LogError($"VolumeSTCubeRuntimeLoader.LoadRawDataset failed: missing or invalid ini file for {rawPath}. Expected {iniPath}");
+                    DestroyGameObject(root);
+                    return null;
+                }
+
+                RawDatasetImporter importer = new RawDatasetImporter(rawPath, iniData.dimX, iniData.dimY, iniData.dimZ, iniData.format, iniData.endianness, iniData.bytesToSkip);
+                VolumeDataset dataset = importer.Import();
+                if (dataset == null)
+                {
+                    Debug.LogError($"VolumeSTCubeRuntimeLoader.LoadRawDataset failed: RawDatasetImporter returned null for {rawPath}.");
+                    DestroyGameObject(root);
+                    return null;
+                }
+
+                if (!string.IsNullOrEmpty(data.datasetName))
+                    dataset.datasetName = data.datasetName;
+
+                VolumeRenderedObject volumeObject = VolumeObjectFactory.CreateObject(dataset);
+                if (!ValidateCreatedVolumeObject(volumeObject, rawPath))
+                {
+                    DestroyGameObject(root);
+                    return null;
+                }
+
+                volumeObject.transform.SetParent(parent.transform, false);
+                ApplyRenderMode(volumeObject, config.renderMode);
+                createdObjects.Add(volumeObject.gameObject);
+            }
+
+            VolumeSTCubeView view = new VolumeSTCubeView
+            {
+                viewId = config.viewId,
+                datasetName = !string.IsNullOrEmpty(config.datasetName) ? config.datasetName : data.datasetName,
+                rootObject = root,
+                volumeObjects = createdObjects,
+                config = config,
+                data = data,
+                isVisible = true
+            };
+
+            view.ApplyTransform(config.position, config.rotation, config.scale);
+            if (!Mathf.Approximately(config.opacity, 1.0f))
+                view.ApplyOpacity(config.opacity);
+            if (config.timeMin != 0.0f || config.timeMax != 1.0f)
+                view.ApplyTimeFilter(config.timeMin, config.timeMax);
+
+            return view;
+        }
+
+        public static VolumeSTCubeView LoadPointPreview(VolumeSTCubeData data, VolumeSTCubeConfig config)
+        {
+            if (data.HasCsvFile() && !data.HasPointData() && !LoadPointDataFromCsv(data))
+                return null;
+
+            GameObject root = new GameObject($"VolumeSTCubePointPreview_{config.viewId}");
+            int count = Mathf.Min(data.Count(), 2000);
+            List<GameObject> points = new List<GameObject>();
+
+            for (int i = 0; i < count; i++)
+            {
+                GameObject point = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                point.name = $"Point_{i}";
+                point.transform.SetParent(root.transform, false);
+                point.transform.localPosition = new Vector3(data.x[i], data.t[i], data.y[i]);
+                point.transform.localScale = Vector3.one * 0.03f;
+                points.Add(point);
+            }
+
+            if (data.Count() > count)
+                Debug.LogWarning($"VolumeSTCubeRuntimeLoader.LoadPointPreview displayed {count} of {data.Count()} points. Full interpolation still belongs in preprocessing.");
+
+            VolumeSTCubeView view = new VolumeSTCubeView
+            {
+                viewId = config.viewId,
+                datasetName = config.datasetName,
+                rootObject = root,
+                volumeObjects = points,
+                config = config,
+                data = data,
+                isVisible = true
+            };
+            view.ApplyTransform(config.position, config.rotation, config.scale);
+            return view;
+        }
+
+        public static VolumeSTCubeView LoadPointDataset(VolumeSTCubeData data, VolumeSTCubeConfig config)
+        {
+            if (data.HasCsvFile() && !data.HasPointData() && !LoadPointDataFromCsv(data))
+                return null;
+
+            GameObject root = new GameObject($"VolumeSTCubeView_{config.viewId}");
+            GameObject parent = root;
+
+            if (config.autoGroupUnderVolumeController)
+            {
+                GameObject controller = GameObject.Find("VolumeController");
+                if (controller == null)
+                    controller = new GameObject("VolumeController");
+
+                root.transform.SetParent(controller.transform, false);
+            }
+
+            VolumeDataset dataset = CreateDatasetFromPointData(data, config);
+            if (dataset == null)
+            {
+                DestroyGameObject(root);
+                return null;
+            }
+
+            VolumeRenderedObject volumeObject = VolumeObjectFactory.CreateObject(dataset);
+            if (!ValidateCreatedVolumeObject(volumeObject, "point data"))
+            {
+                DestroyGameObject(root);
+                return null;
+            }
+
+            volumeObject.transform.SetParent(parent.transform, false);
+            ApplyRenderMode(volumeObject, config.renderMode);
+
+            VolumeSTCubeView view = new VolumeSTCubeView
+            {
+                viewId = config.viewId,
+                datasetName = !string.IsNullOrEmpty(config.datasetName) ? config.datasetName : data.datasetName,
+                rootObject = root,
+                volumeObjects = new List<GameObject> { volumeObject.gameObject },
+                config = config,
+                data = data,
+                isVisible = true
+            };
+
+            view.ApplyTransform(config.position, config.rotation, config.scale);
+            if (!Mathf.Approximately(config.opacity, 1.0f))
+                view.ApplyOpacity(config.opacity);
+            if (config.timeMin != 0.0f || config.timeMax != 1.0f)
+                view.ApplyTimeFilter(config.timeMin, config.timeMax);
+
+            return view;
+        }
+
+        private static string ResolveIniPath(VolumeSTCubeData data, string rawPath, int index)
+        {
+            if (data.iniFilePaths != null && index < data.iniFilePaths.Count && !string.IsNullOrEmpty(data.iniFilePaths[index]))
+                return data.iniFilePaths[index];
+
+            if (Path.GetExtension(rawPath).ToLowerInvariant() == ".ini")
+                return rawPath;
+
+            return rawPath + ".ini";
+        }
+
+        private static void DestroyGameObject(GameObject obj)
+        {
+            if (obj == null)
+                return;
+
+            if (Application.isPlaying)
+                Object.Destroy(obj);
+            else
+                Object.DestroyImmediate(obj);
+        }
+
+        private static VolumeDataset CreateDatasetFromPointData(VolumeSTCubeData data, VolumeSTCubeConfig config)
+        {
+            int dimX = Mathf.Clamp(config.pointGridDimX, 2, 256);
+            int dimY = Mathf.Clamp(config.pointGridDimY, 2, 256);
+            int dimT = Mathf.Clamp(config.pointGridDimT, 2, 256);
+            int radius = Mathf.Clamp(config.pointSplatRadius, 0, 8);
+            int voxelCount = dimX * dimY * dimT;
+
+            float minX = Min(data.x);
+            float maxX = Max(data.x);
+            float minY = Min(data.y);
+            float maxY = Max(data.y);
+            float minT = Min(data.t);
+            float maxT = Max(data.t);
+            float minV = data.variable != null && data.variable.Count > 0 ? Min(data.variable) : 0.0f;
+            float maxV = data.variable != null && data.variable.Count > 0 ? Max(data.variable) : 1.0f;
+
+            float[] sum = new float[voxelCount];
+            float[] weight = new float[voxelCount];
+
+            for (int i = 0; i < data.x.Count; i++)
+            {
+                int cx = ToGrid(data.x[i], minX, maxX, dimX);
+                int cy = ToGrid(data.y[i], minY, maxY, dimY);
+                int ct = ToGrid(data.t[i], minT, maxT, dimT);
+                float value = data.variable != null && data.variable.Count > 0 ? data.variable[i] : 1.0f;
+                float normalizedValue = Mathf.Lerp(1.0f, 223.0f, Normalize(value, minV, maxV));
+
+                for (int dz = -radius; dz <= radius; dz++)
+                {
+                    int z = ct + dz;
+                    if (z < 0 || z >= dimT)
+                        continue;
+
+                    for (int dy = -radius; dy <= radius; dy++)
+                    {
+                        int y = cy + dy;
+                        if (y < 0 || y >= dimY)
+                            continue;
+
+                        for (int dx = -radius; dx <= radius; dx++)
+                        {
+                            int x = cx + dx;
+                            if (x < 0 || x >= dimX)
+                                continue;
+
+                            float distance = Mathf.Sqrt(dx * dx + dy * dy + dz * dz);
+                            if (distance > radius + 0.001f)
+                                continue;
+
+                            float w = radius == 0 ? 1.0f : 1.0f - (distance / (radius + 1.0f));
+                            int index = x + y * dimX + z * dimX * dimY;
+                            sum[index] += normalizedValue * w;
+                            weight[index] += w;
+                        }
+                    }
+                }
+            }
+
+            float[] volumeData = new float[voxelCount];
+            for (int i = 0; i < voxelCount; i++)
+                volumeData[i] = weight[i] > 0.0f ? sum[i] / weight[i] : 0.0f;
+
+            VolumeDataset dataset = ScriptableObject.CreateInstance<VolumeDataset>();
+            dataset.datasetName = !string.IsNullOrEmpty(data.datasetName) ? data.datasetName : "point_data_volume";
+            dataset.filePath = "generated-from-point-data";
+            dataset.dimX = dimX;
+            dataset.dimY = dimY;
+            dataset.dimZ = dimT;
+            dataset.data = volumeData;
+            dataset.scale = new Vector3(1.0f, 1.0f, Mathf.Max(0.1f, (float)dimT / Mathf.Max(dimX, dimY)));
+            dataset.rotation = Quaternion.Euler(90.0f, 0.0f, 0.0f);
+            dataset.FixDimensions();
+
+            Debug.Log($"VolumeSTCubeRuntimeLoader: generated VolumeDataset from {data.x.Count} points at {dimX}x{dimY}x{dimT}.");
+            return dataset;
+        }
+
+        private static bool LoadPointDataFromCsv(VolumeSTCubeData data)
+        {
+            if (string.IsNullOrEmpty(data.csvFilePath) || !File.Exists(data.csvFilePath))
+            {
+                Debug.LogError($"VolumeSTCubeRuntimeLoader.LoadPointDataFromCsv failed: CSV file does not exist: {data.csvFilePath}");
+                return false;
+            }
+
+            string[] lines = File.ReadAllLines(data.csvFilePath);
+            if (lines.Length < 2)
+            {
+                Debug.LogError($"VolumeSTCubeRuntimeLoader.LoadPointDataFromCsv failed: CSV must contain a header and at least one data row: {data.csvFilePath}");
+                return false;
+            }
+
+            string[] headers = SplitCsvLine(lines[0]);
+            int xIndex = FindHeader(headers, data.csvXColumn, "x");
+            int yIndex = FindHeader(headers, data.csvYColumn, "y");
+            int tIndex = FindHeader(headers, data.csvTColumn, "t", "time");
+            int variableIndex = FindHeader(headers, data.csvVariableColumn, "variable", "value", "val");
+
+            if (xIndex < 0 || yIndex < 0 || tIndex < 0 || variableIndex < 0)
+            {
+                Debug.LogError("VolumeSTCubeRuntimeLoader.LoadPointDataFromCsv failed: CSV header must include the configured x, y, t, and variable columns.");
+                return false;
+            }
+
+            data.x.Clear();
+            data.y.Clear();
+            data.t.Clear();
+            data.variable.Clear();
+
+            for (int i = 1; i < lines.Length; i++)
+            {
+                if (string.IsNullOrWhiteSpace(lines[i]))
+                    continue;
+
+                string[] parts = SplitCsvLine(lines[i]);
+                if (!TryGetFloat(parts, xIndex, out float x) ||
+                    !TryGetFloat(parts, yIndex, out float y) ||
+                    !TryGetFloat(parts, tIndex, out float t) ||
+                    !TryGetFloat(parts, variableIndex, out float variable))
+                {
+                    Debug.LogError($"VolumeSTCubeRuntimeLoader.LoadPointDataFromCsv failed: invalid numeric value at CSV line {i + 1}.");
+                    return false;
+                }
+
+                data.x.Add(x);
+                data.y.Add(y);
+                data.t.Add(t);
+                data.variable.Add(variable);
+            }
+
+            Debug.Log($"VolumeSTCubeRuntimeLoader: loaded {data.x.Count} point rows from CSV: {data.csvFilePath}");
+            return data.x.Count > 0;
+        }
+
+        private static string[] SplitCsvLine(string line)
+        {
+            return line.Split(',');
+        }
+
+        private static int FindHeader(string[] headers, params string[] names)
+        {
+            for (int i = 0; i < headers.Length; i++)
+            {
+                string header = headers[i].Trim().ToLowerInvariant();
+                for (int j = 0; j < names.Length; j++)
+                {
+                    if (header == names[j])
+                        return i;
+                }
+            }
+
+            return -1;
+        }
+
+        private static bool TryGetFloat(string[] parts, int index, out float value)
+        {
+            value = 0.0f;
+            if (index < 0 || index >= parts.Length)
+                return false;
+
+            return float.TryParse(parts[index].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+        }
+
+        private static int ToGrid(float value, float min, float max, int dimension)
+        {
+            return Mathf.Clamp(Mathf.RoundToInt(Normalize(value, min, max) * (dimension - 1)), 0, dimension - 1);
+        }
+
+        private static float Normalize(float value, float min, float max)
+        {
+            if (Mathf.Approximately(min, max))
+                return 0.5f;
+            return Mathf.Clamp01((value - min) / (max - min));
+        }
+
+        private static float Min(List<float> values)
+        {
+            float min = float.MaxValue;
+            for (int i = 0; i < values.Count; i++)
+                min = Mathf.Min(min, values[i]);
+            return min;
+        }
+
+        private static float Max(List<float> values)
+        {
+            float max = float.MinValue;
+            for (int i = 0; i < values.Count; i++)
+                max = Mathf.Max(max, values[i]);
+            return max;
+        }
+
+        private static bool ValidateCreatedVolumeObject(VolumeRenderedObject volumeObject, string rawPath)
+        {
+            if (volumeObject == null)
+            {
+                Debug.LogError($"VolumeSTCubeRuntimeLoader.LoadRawDataset failed: VolumeObjectFactory returned null for {rawPath}.");
+                return false;
+            }
+
+            if (volumeObject.volumeContainerObject == null)
+            {
+                Debug.LogError($"VolumeSTCubeRuntimeLoader.LoadRawDataset failed: VolumeRenderedObject has no VolumeContainer for {rawPath}.");
+                DestroyGameObject(volumeObject.gameObject);
+                return false;
+            }
+
+            if (volumeObject.volumeContainerObject.GetComponent<MeshRenderer>() == null)
+            {
+                Debug.LogError($"VolumeSTCubeRuntimeLoader.LoadRawDataset failed: VolumeContainer has no MeshRenderer for {rawPath}.");
+                DestroyGameObject(volumeObject.gameObject);
+                return false;
+            }
+
+            return true;
+        }
+
+        private static void ApplyRenderMode(VolumeRenderedObject volumeObject, VolumeSTCubeRenderMode renderMode)
+        {
+            switch (renderMode)
+            {
+                case VolumeSTCubeRenderMode.Volume:
+                    volumeObject.SetRenderMode(RenderMode.DirectVolumeRendering);
+                    break;
+                case VolumeSTCubeRenderMode.Surface:
+                    volumeObject.SetRenderMode(RenderMode.IsosurfaceRendering);
+                    break;
+                case VolumeSTCubeRenderMode.Hybrid:
+                    Debug.LogWarning("VolumeSTCubeRenderMode.Hybrid is not directly supported by the original renderer yet. Falling back to DirectVolumeRendering.");
+                    volumeObject.SetRenderMode(RenderMode.DirectVolumeRendering);
+                    break;
+                case VolumeSTCubeRenderMode.PointPreview:
+                    Debug.LogWarning("PointPreview render mode is only used for point data. Raw data is rendered as a volume.");
+                    volumeObject.SetRenderMode(RenderMode.DirectVolumeRendering);
+                    break;
+            }
+        }
+    }
+}
