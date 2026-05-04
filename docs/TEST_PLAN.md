@@ -1,11 +1,29 @@
 # VolumeSTCube Test Plan
 
+## One-click API smoke test
+
+This is the fastest acceptance test for the unified API wrapper.
+
+1. Open `RenderingModule` as the Unity project.
+2. Open any scene, for example `Assets/Scenes/mainScene.unity`.
+3. Use `Volume Rendering > Test > One-click API Smoke Test`.
+4. Pass criteria:
+   - Console logs `VolumeSTCubeJsonRunner.RenderJson succeeded`.
+   - Console logs that a runtime `VolumeDataset` was generated from point data.
+   - The scene hierarchy contains `VolumeSTCubeView_one_click_point_test`.
+   - The generated view contains at least one `VolumeRenderedObject`.
+   - The Scene or Game view displays the volume.
+5. Clean up with `Volume Rendering > Test > Clear One-click Smoke Test`.
+
+Test data: this path uses built-in inline point samples inside `RenderingModule/Assets/Editor/VolumeSTCubeOneClickTest.cs`, so it does not require external raw data.
+
 ## Original manual loading test
 
 1. Open `RenderingModule` as the Unity project.
 2. Use `Volume Rendering > Load dataset > Load raw dataset`.
-3. Select an existing `.raw` or `.ini` from the generated Unity raw data folder.
-4. Confirm a `VolumeRenderedObject` appears and renders as before.
+3. Select an existing `.raw` file from the generated Unity raw data folder, for example `volume_salt_data_time_0_255.raw`.
+4. Keep the matching `.raw.ini` file next to it, for example `volume_salt_data_time_0_255.raw.ini`.
+5. Confirm a `VolumeRenderedObject` appears and renders as before.
 
 ## API raw loading test
 

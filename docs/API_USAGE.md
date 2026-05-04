@@ -8,6 +8,8 @@ The Unity API creates and manages VolumeSTCube views from C# or JSON. It wraps t
 
 It can also take direct `x, y, t, variable` point data, generate a runtime `VolumeDataset` in Unity, and render it through the same original `VolumeObjectFactory`.
 
+The public facade is `VolumeSTCubeAPI`. Other Unity scripts should call this facade instead of directly calling the original importer, factory, or renderer classes.
+
 ## What it does not do
 
 It does not move rendering to the server or replace the Unity renderer. The direct point-data path uses simple Unity-side grid splatting, not the full Python kriging/smoothing pipeline.
@@ -20,8 +22,8 @@ using UnityVolumeRendering;
 var data = new VolumeSTCubeData
 {
     datasetName = "air_pollution_example",
-    rawFilePaths = new List<string> { "/path/to/file.raw" },
-    iniFilePaths = new List<string> { "/path/to/file.raw.ini" }
+    rawFilePaths = new List<string> { "C:/path/to/volume_salt_data_time_0_255.raw" },
+    iniFilePaths = new List<string> { "C:/path/to/volume_salt_data_time_0_255.raw.ini" }
 };
 
 var config = VolumeSTCubeConfig.Default("example_view");
@@ -77,6 +79,14 @@ VolumeSTCubeView view = VolumeSTCubeAPI.CreateViewFromJson(json);
 
 For an in-scene smoke test, add `VolumeSTCubeJsonRunner` to an empty GameObject, paste the JSON into `jsonSpec`, then run the component context menu `Render JSON Spec`.
 
+For a one-click Editor smoke test, use:
+
+```text
+Volume Rendering > Test > One-click API Smoke Test
+```
+
+This creates a `VolumeSTCubeJsonRunner`, fills a known-good inline point-data JSON spec, and calls `VolumeSTCubeAPI.CreateViewFromJson(...)`.
+
 Supported raw-file JSON:
 
 ```json
@@ -85,8 +95,8 @@ Supported raw-file JSON:
   "viewId": "example_view",
   "datasetName": "air_pollution_example",
   "dataMode": "rawFiles",
-  "rawFiles": ["/path/to/file.raw"],
-  "iniFiles": ["/path/to/file.raw.ini"],
+  "rawFiles": ["C:/path/to/volume_salt_data_time_0_255.raw"],
+  "iniFiles": ["C:/path/to/volume_salt_data_time_0_255.raw.ini"],
   "render": {
     "mode": "Volume",
     "showBoundingBox": true,
@@ -107,6 +117,8 @@ Supported raw-file JSON:
   }
 }
 ```
+
+When testing through the original Unity menu, select the `.raw` file. The matching `.raw.ini` file is metadata and must stay next to the `.raw` file.
 
 Supported direct point-data JSON:
 
