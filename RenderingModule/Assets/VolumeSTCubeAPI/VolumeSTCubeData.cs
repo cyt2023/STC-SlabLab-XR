@@ -14,6 +14,7 @@ namespace UnityVolumeRendering
         public string csvYColumn = "y";
         public string csvTColumn = "t";
         public string csvVariableColumn = "variable";
+        public bool preprocessCsvToRaw = false;
         public List<string> rawFilePaths = new List<string>();
         public List<string> iniFilePaths = new List<string>();
 

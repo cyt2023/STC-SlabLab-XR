@@ -70,6 +70,28 @@ VolumeSTCubeView view = VolumeSTCubeAPI.CreateViewFromCsv(
 );
 ```
 
+To import a CSV, generate `.raw/.ini`, and render the generated raw volume in one call:
+
+```csharp
+VolumeSTCubeView view = VolumeSTCubeAPI.CreateViewFromCsvRaw(
+    "C:/path/to/points.csv",
+    VolumeSTCubeConfig.Default("csv_raw_view")
+);
+```
+
+`CreateViewFromCsvRaw` accepts `x,y,z` by default, and also recognizes common aliases such as `lng,lat,val` and `longitude,latitude,value`. If the CSV has a time column, pass it explicitly:
+
+```csharp
+VolumeSTCubeView view = VolumeSTCubeAPI.CreateViewFromCsvRaw(
+    "C:/path/to/points.csv",
+    "longitude",
+    "latitude",
+    "time_index",
+    "temperature",
+    VolumeSTCubeConfig.Default("csv_raw_view")
+);
+```
+
 ## Create a view from JSON
 
 ```csharp
@@ -169,6 +191,30 @@ Supported CSV JSON:
   "pointGrid": {
     "dimX": 64,
     "dimY": 64,
+    "dimT": 32,
+    "splatRadius": 2
+  }
+}
+```
+
+Supported CSV-to-raw JSON:
+
+```json
+{
+  "viewType": "VolumeSTCube",
+  "viewId": "csv_raw_view",
+  "datasetName": "csv_raw_data",
+  "dataMode": "csvRaw",
+  "csvFile": "C:/path/to/points.csv",
+  "csvColumns": {
+    "x": "longitude",
+    "y": "latitude",
+    "t": "time_index",
+    "variable": "temperature"
+  },
+  "pointGrid": {
+    "dimX": 128,
+    "dimY": 128,
     "dimT": 32,
     "splatRadius": 2
   }

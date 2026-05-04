@@ -31,6 +31,7 @@ namespace UnityVolumeRendering
                 csvYColumn = csvColumns != null ? csvColumns.y : "y",
                 csvTColumn = csvColumns != null ? csvColumns.t : "t",
                 csvVariableColumn = csvColumns != null ? csvColumns.variable : "variable",
+                preprocessCsvToRaw = IsCsvRawMode(dataMode),
                 rawFilePaths = rawFiles ?? new List<string>(),
                 iniFilePaths = iniFiles ?? new List<string>()
             };
@@ -47,6 +48,13 @@ namespace UnityVolumeRendering
             }
 
             return data;
+        }
+
+        private static bool IsCsvRawMode(string mode)
+        {
+            return string.Equals(mode, "csvRaw", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(mode, "geoCsv", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(mode, "csvToRaw", StringComparison.OrdinalIgnoreCase);
         }
 
         public VolumeSTCubeConfig ToConfig()

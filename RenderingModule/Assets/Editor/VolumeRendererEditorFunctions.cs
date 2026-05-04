@@ -30,6 +30,35 @@ namespace UnityVolumeRendering
             }
         }
 
+        [MenuItem("Volume Rendering/Load dataset/Import CSV dataset")]
+        private static void ImportCsvDataset()
+        {
+            string file = EditorUtility.OpenFilePanel("Select a CSV dataset to import", "DataFiles", "csv");
+            if (!File.Exists(file))
+            {
+                Debug.LogError("File doesn't exist: " + file);
+                return;
+            }
+
+            VolumeSTCubeConfig config = VolumeSTCubeConfig.Default(Path.GetFileNameWithoutExtension(file));
+            config.datasetName = Path.GetFileNameWithoutExtension(file);
+            config.pointGridDimX = 128;
+            config.pointGridDimY = 128;
+            config.pointGridDimT = 32;
+            config.pointSplatRadius = 2;
+
+            VolumeSTCubeView view = VolumeSTCubeAPI.CreateViewFromCsvRaw(file, config);
+            if (view == null)
+            {
+                Debug.LogError("CSV import failed. Check that the CSV has x/y/z columns, or lng/lat/val aliases.");
+                return;
+            }
+
+            Selection.activeGameObject = view.rootObject;
+            SceneView.lastActiveSceneView?.FrameSelected();
+            Debug.Log($"CSV import succeeded. Generated raw data and created view '{view.viewId}'.");
+        }
+
         //[MenuItem("Volume Rendering/Load dataset/Load DICOM")]
         //private static void ShowDICOMImporter()
         //{

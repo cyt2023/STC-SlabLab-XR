@@ -6,6 +6,65 @@ Original VolumeSTCube project: <https://github.com/Kapo-Huang/VolumeSTCube>
 
 Paper: <https://ieeexplore.ieee.org/document/10858751>
 
+## Input Data Requirements
+
+This project is built for spatio-temporal volume data over China. The original preprocessing pipeline expects point samples with geographic coordinates and a measured variable:
+
+```csv
+lng,lat,val
+116.40,39.90,82
+121.47,31.23,64
+```
+
+Required fields:
+
+- `lng` / `longitude` / `x`: longitude.
+- `lat` / `latitude` / `y`: latitude.
+- `val` / `value` / `z` / `variable`: the measured value, such as AQI, concentration, content, or temperature.
+- Optional `t` / `time` / `time_index`: time. In the original Python workflow, time is usually represented by one CSV per timestamp, such as `LOC_AQI_0.csv`, `LOC_AQI_1.csv`, and so on.
+
+The measured value is not treated as a spatial Z coordinate. The final volume uses:
+
+```text
+X axis = longitude direction
+Y axis = latitude direction
+Z axis = time direction
+voxel value = processed variable/content value
+```
+
+The example data workflow starts from `locations.json` and `timeseriesdata.json`. `0_exampleDataMerge.py` joins station locations and time-series values into timestamped CSV files under `DataTransformationModule/exampleData/data_merged/`.
+
+## Data Processing Workflow
+
+The high-quality preprocessing path is:
+
+```text
+CSV point samples
+-> EPSG:4326 longitude/latitude to EPSG:3857 projected coordinates
+-> kriging interpolation over the China bounding box
+-> expansion from 175 x 175 to 350 x 350
+-> China boundary clipping with chinaChange.json
+-> time-slice stacking into a 3D volume
+-> 3D spatial/temporal smoothing
+-> uint8 normalization
+-> Unity .raw/.raw.ini export
+-> Unity raw importer and volume renderer
+```
+
+Key scripts:
+
+- `DataTransformationModule/exampleData/0_exampleDataMerge.py`: merges station metadata and time-series values into per-timestamp CSV files.
+- `DataTransformationModule/1_KrigingInterpolation.py`: projects `lng/lat`, creates the China grid, runs kriging, clips outside-China cells, and writes interpolated JSON volumes.
+- `DataTransformationModule/2_Smooth.py`: smooths the 3D volume, clips the China frame again, maps values to `uint8`, and exports `.raw/.ini` files for Unity.
+
+Unity can also use the new quick CSV import path:
+
+```text
+Volume Rendering > Load dataset > Import CSV dataset
+```
+
+This reads a CSV with `x,y,z` or `lng,lat,val`, generates `.raw/.ini` inside Unity, and renders it immediately. This Unity-side path is useful for testing and API integration; the Python kriging path remains the preferred high-quality scientific preprocessing workflow.
+
 ## What This Project Adds
 
 - A new Unity API layer under `RenderingModule/Assets/VolumeSTCubeAPI/`.
@@ -15,6 +74,7 @@ Paper: <https://ieeexplore.ieee.org/document/10858751>
   - JSON point arrays
   - C# `List<float>` / array inputs
   - local CSV files
+- CSV-to-raw import through `VolumeSTCubeAPI.CreateViewFromCsvRaw(...)` and the Unity menu `Volume Rendering > Load dataset > Import CSV dataset`.
 - Raw `.raw/.ini` loading through the original VolumeSTCube importer and renderer.
 - A Unity Editor one-click smoke test under `Volume Rendering > Test > One-click API Smoke Test`.
 - A small FastAPI example server that returns visualization JSON specs.
@@ -52,6 +112,7 @@ Other supported entry points use the same internal rendering path:
 ```csharp
 VolumeSTCubeAPI.CreateView(data, config);
 VolumeSTCubeAPI.CreateViewFromCsv(csvPath, config);
+VolumeSTCubeAPI.CreateViewFromCsvRaw(csvPath, config);
 VolumeSTCubeAPI.CreateViewFromPoints(xValues, yValues, tValues, variableValues, config);
 VolumeSTCubeAPI.ApplyTimeFilter(viewId, 0.0f, 1.0f);
 VolumeSTCubeAPI.SetVisible(viewId, true);
@@ -158,6 +219,52 @@ VolumeSTCubeView view = VolumeSTCubeAPI.CreateViewFromPoints(
     variableValues,
     VolumeSTCubeConfig.Default("point_dataset_view")
 );
+```
+
+### 5. Import CSV And Generate Raw In Unity
+
+Use this when the input CSV contains point samples and Unity should generate `.raw/.ini` before rendering.
+
+Default CSV headers:
+
+```csv
+x,y,z
+116.40,39.90,82
+121.47,31.23,64
+```
+
+Supported aliases include `lng/lat/val` and `longitude/latitude/value`.
+
+Unity menu:
+
+```text
+Volume Rendering > Load dataset > Import CSV dataset
+```
+
+Unity C#:
+
+```csharp
+VolumeSTCubeView view = VolumeSTCubeAPI.CreateViewFromCsvRaw(
+    "C:/path/to/data.csv",
+    VolumeSTCubeConfig.Default("csv_raw_view")
+);
+```
+
+JSON API:
+
+```json
+{
+  "viewType": "VolumeSTCube",
+  "viewId": "csv_raw_view",
+  "datasetName": "csv_raw_dataset",
+  "dataMode": "csvRaw",
+  "csvFile": "C:/path/to/data.csv",
+  "csvColumns": {
+    "x": "longitude",
+    "y": "latitude",
+    "variable": "value"
+  }
+}
 ```
 
 ## Unity Smoke Test

@@ -28,7 +28,18 @@ namespace UnityVolumeRendering
                 DestroyView(config.viewId);
 
             VolumeSTCubeView view;
-            if (data.HasRawFiles())
+            if (data.preprocessCsvToRaw)
+            {
+                if (!VolumeSTCubeCsvRawProcessor.TryProcess(data, config, out VolumeSTCubeData rawData))
+                {
+                    Debug.LogError("VolumeSTCubeAPI.CreateView failed: CSV preprocessing did not produce a raw dataset.");
+                    return null;
+                }
+
+                view = VolumeSTCubeRuntimeLoader.LoadRawDataset(rawData, config);
+                data = rawData;
+            }
+            else if (data.HasRawFiles())
             {
                 view = VolumeSTCubeRuntimeLoader.LoadRawDataset(data, config);
             }
@@ -83,6 +94,40 @@ namespace UnityVolumeRendering
                 csvYColumn = yColumn,
                 csvTColumn = tColumn,
                 csvVariableColumn = variableColumn
+            };
+
+            if (config == null)
+                config = VolumeSTCubeConfig.Default(System.Guid.NewGuid().ToString("N"));
+
+            return CreateView(data, config);
+        }
+
+        public static VolumeSTCubeView CreateViewFromCsvRaw(string csvFilePath, VolumeSTCubeConfig config = null)
+        {
+            return CreateViewFromCsvRaw(csvFilePath, "x", "y", string.Empty, "z", config);
+        }
+
+        public static VolumeSTCubeView CreateViewFromGeoCsv(string csvFilePath, VolumeSTCubeConfig config = null)
+        {
+            return CreateViewFromCsvRaw(csvFilePath, "lng", "lat", string.Empty, "val", config);
+        }
+
+        public static VolumeSTCubeView CreateViewFromCsvRaw(
+            string csvFilePath,
+            string xColumn,
+            string yColumn,
+            string tColumn,
+            string valueColumn,
+            VolumeSTCubeConfig config = null)
+        {
+            VolumeSTCubeData data = new VolumeSTCubeData
+            {
+                csvFilePath = csvFilePath,
+                csvXColumn = xColumn,
+                csvYColumn = yColumn,
+                csvTColumn = tColumn,
+                csvVariableColumn = valueColumn,
+                preprocessCsvToRaw = true
             };
 
             if (config == null)
