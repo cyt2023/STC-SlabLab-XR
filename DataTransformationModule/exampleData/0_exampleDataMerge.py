@@ -1,6 +1,5 @@
 import pandas as pd
 import os
-from tqdm import *
 from tqdm import tqdm
 
 # Run only once to merge the example data
@@ -17,9 +16,12 @@ if not os.path.exists(dataMergedFilePath):
     os.makedirs(dataMergedFilePath)
 
 data = pd.DataFrame(locationData).drop(['x','y','order'],axis=1)
+rid_columns = [int(rid) for rid in data['rid'].values]
+value_columns = [str(rid) if str(rid) in valueData.columns else rid for rid in rid_columns]
 
 for index in tqdm(range(8472)):
-    def mapValue(series, index):
-            return valueData[index:index+1].loc[:,[int(series['rid'])]].values[0][0]
-    data['val'] = data.apply(mapValue,args=[index],axis=1)
-    data.to_csv(f'{dataMergedFilePath}/LOC_AQI_{index}.csv',index=None)
+    output_path = os.path.join(dataMergedFilePath, f'LOC_AQI_{index}.csv')
+    if os.path.exists(output_path):
+        continue
+    data['val'] = valueData.loc[index, value_columns].to_numpy()
+    data.to_csv(output_path,index=None)

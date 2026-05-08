@@ -1,5 +1,42 @@
 # Project Log
 
+## 2026-05-08 Original preprocessing and scene-layout parity
+
+The Unity integration now has a closer path to the original VolumeSTCube paper/demo scene instead of relying on the simplified CSV preview.
+
+Added original-scene raw stack support:
+
+- `VolumeSTCubeAPI.CreateViewFromRawDirectory(...)` imports a folder of `.raw/.raw.ini` files through the original raw importer.
+- `VolumeSTCubeOriginalSceneAdapter` parents imported `VolumeRenderedObject` layers under `VolumeController`, applies the original layered scale/height layout, refreshes axis/clipper/controller references, and clears stale API test objects.
+- Editor menu entries now support importing a processed raw stack or a single raw file with the VolumeSTCube scene preset.
+- Raw folders with a non-eight file count can be repacked into eight compatible layer chunks when dimensions, format, endianness, and skip metadata match.
+
+Added original Python preprocessing from Unity:
+
+```text
+Volume Rendering > Load dataset > Run original Python preprocessing and import raw stack
+Volume Rendering > Load dataset > Run QUICK original Python preprocessing test and import raw stack
+```
+
+The full entry keeps the original 8-layer, 552-timestamp, 175x175 grid, 2x expansion workflow. The quick entry uses the same merge, kriging, China clipping, smoothing, raw export, and Unity import path, but reduces the data size to 8 layers, 16 timestamps per layer, and a 64x64 grid expanded to 128x128. This makes layout and visual testing practical before running the expensive full preprocessing.
+
+Improved Python preprocessing usability:
+
+- `0_exampleDataMerge.py` now skips already merged timestamp CSV files and avoids repeated per-row column lookup.
+- `1_KrigingInterpolation.py` and `2_Smooth.py` accept environment variables for layer count, time width, grid size, expansion ratio, and smoothing radii.
+- Unity's preprocessing runner now shows elapsed time while waiting for Python so long Kriging/Smooth runs are visible instead of appearing frozen.
+- Python dependencies required by the original scripts are documented through `DataTransformationModule/requirements.txt`; the tested missing packages were `geopandas`, `PyKrige`, `pyproj`, `scipy`, and `shapely`.
+
+Added scene tuning controls:
+
+- `VolumeControllerObject` exposes Inspector fields for layer spacing scale, layer Y offset, and map X/Z offset/scale.
+- `VolumeRenderedControllerCustomInspector` adds a `VolumeSTCube Scene Layout` section and an `Apply layout to imported volumes` button.
+- `ControlPanel.resetAll()` no longer accidentally flips direct volume rendering into surface rendering.
+
+Known performance note:
+
+The full original preprocessing writes very large intermediate JSON files under `DataTransformationModule/InterpolateResult/`. On the test machine, the quick profile generated 8 raw layers successfully (`128 x 128 x 16` each), while the full profile was confirmed to be much longer-running.
+
 ## 2026-05-04 Unity API integration status
 
 The project now provides a Unity-side wrapper around the original VolumeSTCube rendering workflow. The original editor menu, importer, renderer, shaders, scenes, and resources are kept intact. The new code is added under `RenderingModule/Assets/VolumeSTCubeAPI/` and exposes a stable facade named `VolumeSTCubeAPI`.
@@ -77,6 +114,15 @@ Volume Rendering > Load dataset > Import CSV dataset
 ```
 
 This entry accepts CSV files with `x,y,z` or geographic aliases such as `lng,lat,val` and `longitude,latitude,value`. Unity generates `.raw/.raw.ini` in `Application.persistentDataPath/VolumeSTCubeGeneratedRaw/`, then immediately renders the generated raw dataset through the same original raw importer path.
+
+Original scene raw stack import:
+
+```text
+Volume Rendering > Load dataset > Import raw stack with VolumeSTCube scene preset
+Volume Rendering > Load dataset > Import single raw with VolumeSTCube scene preset
+```
+
+These entries automate the original VolumeSTCube README rendering setup. The stack entry imports all `.raw` files from a selected folder in sorted order; the single-file entry imports one selected `.raw` file. Both require matching `.raw.ini` metadata beside each raw file, parent the generated `VolumeRenderedObject` layers directly under `VolumeController`, refresh the original layer scale/height layout, and apply the scene-style opacity preset.
 
 External API calls can use:
 

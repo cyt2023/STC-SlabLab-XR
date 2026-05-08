@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System;
 using System.Linq;
 using System.Threading.Tasks;
+using UnityEngine.SceneManagement;
 
 namespace UnityVolumeRendering
 {
@@ -33,6 +34,16 @@ namespace UnityVolumeRendering
         [MenuItem("Volume Rendering/Load dataset/Import CSV dataset")]
         private static void ImportCsvDataset()
         {
+            if (!EditorUtility.DisplayDialog(
+                "Quick CSV import is not the original VolumeSTCube pipeline",
+                "This path only creates a quick Unity-side preview. For the paper/demo effect with the China map, axis labels, kriging, clipping, smoothing, and raw-stack layout, use \"Run original Python preprocessing and import raw stack\" instead.\n\nContinue with quick preview?",
+                "Quick preview",
+                "Use original pipeline"))
+            {
+                EditorApplication.ExecuteMenuItem("Volume Rendering/Load dataset/Run original Python preprocessing and import raw stack");
+                return;
+            }
+
             string file = EditorUtility.OpenFilePanel("Select a CSV dataset to import", "DataFiles", "csv");
             if (!File.Exists(file))
             {
@@ -59,11 +70,411 @@ namespace UnityVolumeRendering
             Debug.Log($"CSV import succeeded. Generated raw data and created view '{view.viewId}'.");
         }
 
+        [MenuItem("Volume Rendering/Load dataset/Import raw stack with VolumeSTCube scene preset")]
+        private static void ImportRawStackWithOriginalScenePreset()
+        {
+            if (!ValidateOriginalSceneForImport())
+                return;
+
+            string folder = EditorUtility.OpenFolderPanel("Select the folder containing .raw/.ini files", "DataFiles", "");
+            if (!Directory.Exists(folder))
+            {
+                Debug.LogError("Folder doesn't exist: " + folder);
+                return;
+            }
+
+            List<string> rawFiles = Directory.GetFiles(folder, "*.raw", SearchOption.TopDirectoryOnly)
+                .OrderBy(path => path, NaturalPathComparer.Instance)
+                .ToList();
+
+            if (rawFiles.Count == 0)
+            {
+                Debug.LogError("No .raw files were found in: " + folder);
+                return;
+            }
+
+            if (rawFiles.Count != VolumeSTCubeOriginalSceneAdapter.OriginalLayerCount)
+            {
+                if (!EditorUtility.DisplayDialog(
+                    "Raw stack count does not match the original scene",
+                    $"The original VolumeSTCube scene preset expects {VolumeSTCubeOriginalSceneAdapter.OriginalLayerCount} .raw chunks, but this folder contains {rawFiles.Count}.\n\nIf these files are consecutive time slices or chunks with the same X/Y dimensions and data format, Unity can repack them into 8 original-style chunks before importing.",
+                    "Repack to 8 chunks",
+                    "Cancel"))
+                {
+                    return;
+                }
+
+                string packedFolder = PackRawFilesToOriginalLayerStack(folder, rawFiles);
+                if (string.IsNullOrEmpty(packedFolder))
+                    return;
+
+                rawFiles = Directory.GetFiles(packedFolder, "*.raw", SearchOption.TopDirectoryOnly)
+                    .OrderBy(path => path, NaturalPathComparer.Instance)
+                    .ToList();
+            }
+
+            List<string> missingIniFiles = rawFiles.Where(path => !File.Exists(path + ".ini")).ToList();
+            if (missingIniFiles.Count > 0)
+            {
+                Debug.LogError("Raw stack import failed. Missing .raw.ini metadata for:\n" + string.Join("\n", missingIniFiles));
+                return;
+            }
+
+            VolumeSTCubeData data = new VolumeSTCubeData
+            {
+                datasetName = Path.GetFileName(folder)
+            };
+            data.rawFilePaths.AddRange(rawFiles);
+
+            VolumeSTCubeConfig config = VolumeSTCubeConfig.Default(data.datasetName);
+            config.datasetName = data.datasetName;
+            config.autoGroupUnderVolumeController = true;
+            config.renderMode = VolumeSTCubeRenderMode.Volume;
+            config.opacity = 0.5f;
+
+            VolumeSTCubeOriginalSceneAdapter.ClearExistingVolumes(VolumeSTCubeOriginalSceneAdapter.EnsureController());
+            VolumeSTCubeView view = VolumeSTCubeAPI.CreateView(data, config);
+            if (view == null)
+            {
+                Debug.LogError("Raw stack import failed. Check that every .raw file has a matching .raw.ini file.");
+                return;
+            }
+
+            Selection.activeGameObject = view.rootObject;
+            VolumeSTCubeOriginalSceneAdapter.SetTopDownCamera();
+            SceneView.lastActiveSceneView?.FrameSelected();
+            Debug.Log($"Imported {rawFiles.Count} raw files into VolumeController using the VolumeSTCube scene preset.");
+        }
+
+        [MenuItem("Volume Rendering/Load dataset/Import single raw with VolumeSTCube scene preset")]
+        private static void ImportSingleRawWithOriginalScenePreset()
+        {
+            if (!ValidateOriginalSceneForImport())
+                return;
+
+            string file = EditorUtility.OpenFilePanel("Select a .raw dataset to load", "DataFiles", "raw");
+            if (!File.Exists(file))
+            {
+                Debug.LogError("File doesn't exist: " + file);
+                return;
+            }
+
+            string iniFile = file + ".ini";
+            if (!File.Exists(iniFile))
+            {
+                Debug.LogError("Missing metadata file: " + iniFile);
+                return;
+            }
+
+            VolumeSTCubeData data = new VolumeSTCubeData
+            {
+                datasetName = Path.GetFileNameWithoutExtension(file)
+            };
+            data.rawFilePaths.Add(file);
+            data.iniFilePaths.Add(iniFile);
+
+            VolumeSTCubeConfig config = VolumeSTCubeConfig.Default(data.datasetName);
+            config.datasetName = data.datasetName;
+            config.autoGroupUnderVolumeController = true;
+            config.renderMode = VolumeSTCubeRenderMode.Volume;
+            config.opacity = 0.5f;
+
+            VolumeSTCubeOriginalSceneAdapter.ClearExistingVolumes(VolumeSTCubeOriginalSceneAdapter.EnsureController());
+            VolumeSTCubeView view = VolumeSTCubeAPI.CreateView(data, config);
+            if (view == null)
+            {
+                Debug.LogError("Single raw import failed. Check the .raw/.raw.ini metadata.");
+                return;
+            }
+
+            Selection.activeGameObject = view.rootObject;
+            VolumeSTCubeOriginalSceneAdapter.SetTopDownCamera();
+            SceneView.lastActiveSceneView?.FrameSelected();
+            Debug.Log($"Imported raw file into VolumeController using the VolumeSTCube scene preset: {file}");
+        }
+
+        [MenuItem("Volume Rendering/Camera/Set top-down visualization camera")]
+        private static void SetTopDownVisualizationCamera()
+        {
+            VolumeSTCubeOriginalSceneAdapter.SetTopDownCamera();
+            SceneView.lastActiveSceneView?.Repaint();
+            Debug.Log("Main Camera was moved to a top-down orthographic view of the current visualization.");
+        }
+
+        [MenuItem("Volume Rendering/Load dataset/Clear imported VolumeSTCube volumes")]
+        private static void ClearImportedVolumeSTCubeVolumes()
+        {
+            VolumeControllerObject controller = VolumeSTCubeOriginalSceneAdapter.EnsureController();
+            VolumeSTCubeOriginalSceneAdapter.ClearExistingVolumes(controller);
+
+            GameObject oneClickRunner = GameObject.Find("VolumeSTCube_OneClickTestRunner");
+            if (oneClickRunner != null)
+                UnityEngine.Object.DestroyImmediate(oneClickRunner);
+
+            Debug.Log("Cleared imported VolumeSTCube volumes and one-click test runner objects.");
+        }
+
         //[MenuItem("Volume Rendering/Load dataset/Load DICOM")]
         //private static void ShowDICOMImporter()
         //{
         //    DicomImportAsync(true);
         //}
+
+        private sealed class NaturalPathComparer : IComparer<string>
+        {
+            public static readonly NaturalPathComparer Instance = new NaturalPathComparer();
+
+            public int Compare(string left, string right)
+            {
+                string a = Path.GetFileName(left);
+                string b = Path.GetFileName(right);
+                int ai = 0;
+                int bi = 0;
+
+                while (ai < a.Length && bi < b.Length)
+                {
+                    if (char.IsDigit(a[ai]) && char.IsDigit(b[bi]))
+                    {
+                        long av = ReadNumber(a, ref ai);
+                        long bv = ReadNumber(b, ref bi);
+                        int numberCompare = av.CompareTo(bv);
+                        if (numberCompare != 0)
+                            return numberCompare;
+                    }
+                    else
+                    {
+                        int charCompare = char.ToUpperInvariant(a[ai]).CompareTo(char.ToUpperInvariant(b[bi]));
+                        if (charCompare != 0)
+                            return charCompare;
+
+                        ai++;
+                        bi++;
+                    }
+                }
+
+                return a.Length.CompareTo(b.Length);
+            }
+
+            private static long ReadNumber(string value, ref int index)
+            {
+                long result = 0;
+                while (index < value.Length && char.IsDigit(value[index]))
+                {
+                    result = result * 10 + value[index] - '0';
+                    index++;
+                }
+
+                return result;
+            }
+        }
+
+        private static bool ValidateOriginalSceneForImport()
+        {
+            if (VolumeSTCubeOriginalSceneAdapter.HasOriginalSceneGuides())
+                return true;
+
+            string sceneName = SceneManager.GetActiveScene().name;
+            EditorUtility.DisplayDialog(
+                "Open mainScene first",
+                $"The original VolumeSTCube map and axis objects are not in the active scene '{sceneName}'.\n\nOpen Assets/Scenes/mainScene.unity, then run this import again.",
+                "OK");
+            return false;
+        }
+
+        private static string PackRawFilesToOriginalLayerStack(string sourceFolder, List<string> rawFiles)
+        {
+            List<RawFileInfo> infos = new List<RawFileInfo>();
+            for (int i = 0; i < rawFiles.Count; i++)
+            {
+                string iniPath = rawFiles[i] + ".ini";
+                DatasetIniData ini = DatasetIniReader.ParseIniFile(iniPath);
+                if (ini == null)
+                {
+                    Debug.LogError("Cannot repack raw folder because metadata is missing: " + iniPath);
+                    return null;
+                }
+
+                if (ini.dimX <= 0 || ini.dimY <= 0 || ini.dimZ <= 0)
+                {
+                    Debug.LogError("Cannot repack raw folder because metadata has invalid dimensions: " + iniPath);
+                    return null;
+                }
+
+                infos.Add(new RawFileInfo(rawFiles[i], ini));
+            }
+
+            RawFileInfo first = infos[0];
+            int sampleSize = GetSampleFormatSize(first.ini.format);
+            int sliceByteCount = first.ini.dimX * first.ini.dimY * sampleSize;
+            int totalSlices = 0;
+
+            for (int i = 0; i < infos.Count; i++)
+            {
+                DatasetIniData ini = infos[i].ini;
+                if (ini.dimX != first.ini.dimX ||
+                    ini.dimY != first.ini.dimY ||
+                    ini.format != first.ini.format ||
+                    ini.endianness != first.ini.endianness ||
+                    ini.bytesToSkip != first.ini.bytesToSkip)
+                {
+                    Debug.LogError("Cannot repack raw folder. All raw files must have the same dimX, dimY, format, endianness, and skip value.");
+                    return null;
+                }
+
+                long expectedBytes = (long)sliceByteCount * ini.dimZ + ini.bytesToSkip;
+                FileInfo fileInfo = new FileInfo(infos[i].path);
+                if (fileInfo.Length < expectedBytes)
+                {
+                    Debug.LogError($"Cannot repack raw folder. File is smaller than its .ini dimensions require: {infos[i].path}");
+                    return null;
+                }
+
+                totalSlices += ini.dimZ;
+            }
+
+            if (totalSlices < VolumeSTCubeOriginalSceneAdapter.OriginalLayerCount)
+            {
+                Debug.LogError($"Cannot repack raw folder into {VolumeSTCubeOriginalSceneAdapter.OriginalLayerCount} chunks because it only contains {totalSlices} total Z/time slices.");
+                return null;
+            }
+
+            int[] chunkSliceCounts = SplitSlices(totalSlices, VolumeSTCubeOriginalSceneAdapter.OriginalLayerCount);
+            string outputFolder = Path.Combine(
+                Directory.GetParent(Application.dataPath).FullName,
+                "Library",
+                "VolumeSTCubePackedRaw",
+                MakeSafeFileName(Path.GetFileName(sourceFolder)) + "_" + DateTime.Now.ToString("yyyyMMdd_HHmmss"));
+            Directory.CreateDirectory(outputFolder);
+
+            int sourceIndex = 0;
+            int sourceSliceOffset = 0;
+            byte[] buffer = new byte[sliceByteCount * 16];
+
+            for (int chunk = 0; chunk < chunkSliceCounts.Length; chunk++)
+            {
+                string outputRaw = Path.Combine(outputFolder, $"packed_{chunk:00}.raw");
+                using (FileStream output = new FileStream(outputRaw, FileMode.Create, FileAccess.Write))
+                {
+                    int remainingSlices = chunkSliceCounts[chunk];
+                    while (remainingSlices > 0)
+                    {
+                        RawFileInfo source = infos[sourceIndex];
+                        int availableSlices = source.ini.dimZ - sourceSliceOffset;
+                        int slicesToCopy = Mathf.Min(remainingSlices, availableSlices);
+                        CopyRawSlices(source.path, source.ini.bytesToSkip, sourceSliceOffset, slicesToCopy, sliceByteCount, buffer, output);
+
+                        remainingSlices -= slicesToCopy;
+                        sourceSliceOffset += slicesToCopy;
+                        if (sourceSliceOffset >= source.ini.dimZ)
+                        {
+                            sourceIndex++;
+                            sourceSliceOffset = 0;
+                        }
+                    }
+                }
+
+                string iniText = $"dimx:{first.ini.dimX}\n"
+                    + $"dimy:{first.ini.dimY}\n"
+                    + $"dimz:{chunkSliceCounts[chunk]}\n"
+                    + "skip:0\n"
+                    + $"format:{GetFormatName(first.ini.format)}\n"
+                    + $"endianness:{GetEndiannessName(first.ini.endianness)}";
+                File.WriteAllText(outputRaw + ".ini", iniText);
+            }
+
+            Debug.Log($"Repacked {rawFiles.Count} raw files ({totalSlices} total slices) into {VolumeSTCubeOriginalSceneAdapter.OriginalLayerCount} original-style chunks: {outputFolder}");
+            return outputFolder;
+        }
+
+        private static void CopyRawSlices(string rawPath, int bytesToSkip, int sliceOffset, int sliceCount, int sliceByteCount, byte[] buffer, FileStream output)
+        {
+            long bytesRemaining = (long)sliceCount * sliceByteCount;
+            using (FileStream input = new FileStream(rawPath, FileMode.Open, FileAccess.Read))
+            {
+                input.Seek(bytesToSkip + (long)sliceOffset * sliceByteCount, SeekOrigin.Begin);
+                while (bytesRemaining > 0)
+                {
+                    int readSize = (int)Math.Min(buffer.Length, bytesRemaining);
+                    int bytesRead = input.Read(buffer, 0, readSize);
+                    if (bytesRead <= 0)
+                        throw new EndOfStreamException("Unexpected end of raw file: " + rawPath);
+
+                    output.Write(buffer, 0, bytesRead);
+                    bytesRemaining -= bytesRead;
+                }
+            }
+        }
+
+        private static int[] SplitSlices(int totalSlices, int chunkCount)
+        {
+            int[] chunks = new int[chunkCount];
+            int baseCount = totalSlices / chunkCount;
+            int remainder = totalSlices % chunkCount;
+            for (int i = 0; i < chunkCount; i++)
+                chunks[i] = baseCount + (i < remainder ? 1 : 0);
+            return chunks;
+        }
+
+        private static int GetSampleFormatSize(DataContentFormat format)
+        {
+            switch (format)
+            {
+                case DataContentFormat.Int8:
+                case DataContentFormat.Uint8:
+                    return 1;
+                case DataContentFormat.Int16:
+                case DataContentFormat.Uint16:
+                    return 2;
+                case DataContentFormat.Int32:
+                case DataContentFormat.Uint32:
+                    return 4;
+                default:
+                    return 1;
+            }
+        }
+
+        private static string GetFormatName(DataContentFormat format)
+        {
+            switch (format)
+            {
+                case DataContentFormat.Int8:
+                    return "int8";
+                case DataContentFormat.Int16:
+                    return "int16";
+                case DataContentFormat.Int32:
+                    return "int32";
+                case DataContentFormat.Uint16:
+                    return "uint16";
+                case DataContentFormat.Uint32:
+                    return "uint32";
+                default:
+                    return "uint8";
+            }
+        }
+
+        private static string GetEndiannessName(Endianness endianness)
+        {
+            return endianness == Endianness.BigEndian ? "bigendian" : "littleendian";
+        }
+
+        private static string MakeSafeFileName(string value)
+        {
+            foreach (char invalid in Path.GetInvalidFileNameChars())
+                value = value.Replace(invalid, '_');
+            return string.IsNullOrEmpty(value) ? "raw_stack" : value;
+        }
+
+        private struct RawFileInfo
+        {
+            public readonly string path;
+            public readonly DatasetIniData ini;
+
+            public RawFileInfo(string path, DatasetIniData ini)
+            {
+                this.path = path;
+                this.ini = ini;
+            }
+        }
 
         //[MenuItem("Assets/Volume Rendering/Import dataset/Import DICOM")]
         //private static void ImportDICOMAsset()

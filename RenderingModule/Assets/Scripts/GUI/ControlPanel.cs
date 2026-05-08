@@ -172,15 +172,10 @@ public class ControlPanel : MonoBehaviour, IPointerExitHandler, IPointerEnterHan
         tClipper.resetAll();
         volControllerObj.SetHighlightPosition(new Vector2(0.5f, 0.5f));
         volControllerObj.SetHighlightRadius(1.0f);
-        if(volControllerObj.GetRenderMode() == UnityVolumeRendering.RenderMode.DirectVolumeRendering)
-        {
-            Debug.Log(1111);
-            OnSetRenderMode();
-            renderModeToogle.SetIsOnWithoutNotify(false);
-        }
+        renderModeToogle.SetIsOnWithoutNotify(volControllerObj.GetRenderMode() == UnityVolumeRendering.RenderMode.IsosurfaceRendering);
         SetOpacity(0.5f);
-        SetThreshold(0.35f);
-        SetLightIntensity(0.5f);
+        SetThreshold(volControllerObj.GetRenderMode() == UnityVolumeRendering.RenderMode.DirectVolumeRendering ? 0.08f : 0.35f);
+        SetLightIntensity(volControllerObj.GetRenderMode() == UnityVolumeRendering.RenderMode.DirectVolumeRendering ? 0.15f : 0.5f);
         SetIsosurfaceVal(0.5f);
 
         axisContainer.resetAxis();

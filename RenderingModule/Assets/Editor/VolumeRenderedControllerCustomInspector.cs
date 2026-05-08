@@ -50,6 +50,28 @@ namespace UnityVolumeRendering
             }
             progressDirty = false;
 
+            EditorGUILayout.Space();
+            EditorGUILayout.LabelField("VolumeSTCube Scene Layout", EditorStyles.boldLabel);
+            EditorGUI.BeginChangeCheck();
+            float layerSpacingScale = EditorGUILayout.FloatField("Layer spacing scale", volControlObj.originalSceneLayerSpacingScale);
+            float layerYOffset = EditorGUILayout.FloatField("Layer Y offset", volControlObj.originalSceneLayerYOffset);
+            Vector2 horizontalOffset = EditorGUILayout.Vector2Field("Map X/Z offset", volControlObj.originalSceneHorizontalOffset);
+            Vector2 horizontalScale = EditorGUILayout.Vector2Field("Map X/Z scale", volControlObj.originalSceneHorizontalScale);
+            if (EditorGUI.EndChangeCheck())
+            {
+                Undo.RecordObject(volControlObj, "Change VolumeSTCube scene layout");
+                volControlObj.originalSceneLayerSpacingScale = Mathf.Max(0.01f, layerSpacingScale);
+                volControlObj.originalSceneLayerYOffset = layerYOffset;
+                volControlObj.originalSceneHorizontalOffset = horizontalOffset;
+                volControlObj.originalSceneHorizontalScale = new Vector2(
+                    Mathf.Approximately(horizontalScale.x, 0.0f) ? 1.0f : horizontalScale.x,
+                    Mathf.Approximately(horizontalScale.y, 0.0f) ? 1.0f : horizontalScale.y);
+                VolumeSTCubeOriginalSceneAdapter.RefreshController(volControlObj, ToVolumeSTCubeRenderMode(volControlObj.GetRenderMode()));
+                EditorUtility.SetDirty(volControlObj);
+            }
+            if (GUILayout.Button("Apply layout to imported volumes"))
+                VolumeSTCubeOriginalSceneAdapter.RefreshController(volControlObj, ToVolumeSTCubeRenderMode(volControlObj.GetRenderMode()));
+
             // Render mode
             RenderMode oldRenderMode = volControlObj.GetRenderMode();
             RenderMode newRenderMode = (RenderMode)EditorGUILayout.EnumPopup("Render mode", oldRenderMode);
@@ -160,6 +182,11 @@ namespace UnityVolumeRendering
                 EditorGUILayout.MinMaxSlider("Visible value range", ref clipedHeightWindow.x, ref clipedHeightWindow.y, 0.0f, 1.0f);
                 volControlObj.SetClipedHeight(clipedHeightWindow);
             }
+        }
+
+        private static VolumeSTCubeRenderMode ToVolumeSTCubeRenderMode(RenderMode renderMode)
+        {
+            return renderMode == RenderMode.IsosurfaceRendering ? VolumeSTCubeRenderMode.Surface : VolumeSTCubeRenderMode.Volume;
         }
     }
 }

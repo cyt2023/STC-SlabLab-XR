@@ -57,13 +57,58 @@ Key scripts:
 - `DataTransformationModule/1_KrigingInterpolation.py`: projects `lng/lat`, creates the China grid, runs kriging, clips outside-China cells, and writes interpolated JSON volumes.
 - `DataTransformationModule/2_Smooth.py`: smooths the 3D volume, clips the China frame again, maps values to `uint8`, and exports `.raw/.ini` files for Unity.
 
-Unity can also use the new quick CSV import path:
+Unity also has a quick CSV preview path:
 
 ```text
 Volume Rendering > Load dataset > Import CSV dataset
 ```
 
-This reads a CSV with `x,y,z` or `lng,lat,val`, generates `.raw/.ini` inside Unity, and renders it immediately. This Unity-side path is useful for testing and API integration; the Python kriging path remains the preferred high-quality scientific preprocessing workflow.
+This reads a CSV with `x,y,z` or `lng,lat,val`, generates `.raw/.ini` inside Unity, and renders it immediately. It is intentionally labeled as a preview in the editor because it does not reproduce the paper/demo result. To keep the original VolumeSTCube steps, use:
+
+```text
+Volume Rendering > Load dataset > Run original Python preprocessing and import raw stack
+```
+
+That entry runs the original merge, kriging, China clipping, temporal/spatial smoothing, raw export, and then imports the generated `UnityRawData` stack into `VolumeController` so the China map plane, time/height axis, and original scene controls line up.
+
+To reproduce the original paper/demo scene effect with already processed raw data, open `RenderingModule/Assets/Scenes/mainScene.unity` and use:
+
+```text
+Volume Rendering > Load dataset > Import raw stack with VolumeSTCube scene preset
+Volume Rendering > Load dataset > Import single raw with VolumeSTCube scene preset
+```
+
+For a stack, select the folder that contains the processed `.raw` files and their matching `.raw.ini` files. For a single file, select the `.raw` file itself. Both entries automate the original VolumeSTCube README workflow: import the raw data, put the resulting `VolumeRenderedObject` layers directly under `VolumeController`, refresh the original controller layout, and apply the scene-style volume opacity.
+
+For a fast end-to-end smoke test of the original Python path, use:
+
+```text
+Volume Rendering > Load dataset > Run QUICK original Python preprocessing test and import raw stack
+```
+
+This uses the same merge, kriging, China clipping, smoothing, raw export, and Unity raw import path as the full workflow, but with a smaller test profile:
+
+```text
+8 layers
+16 timestamps per layer
+64 x 64 kriging grid
+2x expansion to 128 x 128
+spatial smoothing radius 1
+temporal smoothing radius 3
+```
+
+The full workflow keeps the original settings:
+
+```text
+8 layers
+552 timestamps per layer
+175 x 175 kriging grid
+2x expansion to 350 x 350
+spatial smoothing radius 2
+temporal smoothing radius 24
+```
+
+The full run can take a long time because it writes very large intermediate JSON files under `DataTransformationModule/InterpolateResult/` before exporting raw files. During Unity execution, the editor progress bar now shows the currently running Python script and elapsed time so a long run is not mistaken for a freeze.
 
 ## What This Project Adds
 
@@ -74,8 +119,12 @@ This reads a CSV with `x,y,z` or `lng,lat,val`, generates `.raw/.ini` inside Uni
   - JSON point arrays
   - C# `List<float>` / array inputs
   - local CSV files
-- CSV-to-raw import through `VolumeSTCubeAPI.CreateViewFromCsvRaw(...)` and the Unity menu `Volume Rendering > Load dataset > Import CSV dataset`.
+- Original Python preprocessing from the Unity menu through `Volume Rendering > Load dataset > Run original Python preprocessing and import raw stack`.
+- Quick original preprocessing test through `Volume Rendering > Load dataset > Run QUICK original Python preprocessing test and import raw stack`.
+- Raw-directory import through `VolumeSTCubeAPI.CreateViewFromRawDirectory(...)`, which loads a processed `.raw/.ini` stack into the original scene preset.
+- Quick CSV-to-raw preview through `VolumeSTCubeAPI.CreateViewFromCsvRaw(...)` and the Unity menu `Volume Rendering > Load dataset > Import CSV dataset`.
 - Raw `.raw/.ini` loading through the original VolumeSTCube importer and renderer.
+- Raw scene imports through `Volume Rendering > Load dataset > Import raw stack with VolumeSTCube scene preset` and `Import single raw with VolumeSTCube scene preset`, which automate the original paper/demo `VolumeController` layout.
 - A Unity Editor one-click smoke test under `Volume Rendering > Test > One-click API Smoke Test`.
 - A small FastAPI example server that returns visualization JSON specs.
 
@@ -113,6 +162,7 @@ Other supported entry points use the same internal rendering path:
 VolumeSTCubeAPI.CreateView(data, config);
 VolumeSTCubeAPI.CreateViewFromCsv(csvPath, config);
 VolumeSTCubeAPI.CreateViewFromCsvRaw(csvPath, config);
+VolumeSTCubeAPI.CreateViewFromRawDirectory(rawDirectory, config);
 VolumeSTCubeAPI.CreateViewFromPoints(xValues, yValues, tValues, variableValues, config);
 VolumeSTCubeAPI.ApplyTimeFilter(viewId, 0.0f, 1.0f);
 VolumeSTCubeAPI.SetVisible(viewId, true);
@@ -149,6 +199,21 @@ Use this when testing generated VolumeSTCube data. The `.raw` file is the main d
 ```
 
 When using the original Unity menu `Volume Rendering > Load dataset > Load raw dataset`, select the `.raw` file, not the `.raw.ini` file. The `.raw.ini` file must stay next to it and have the matching name.
+
+For the original VolumeSTCube visual layout, use `Volume Rendering > Load dataset > Import raw stack with VolumeSTCube scene preset` from `mainScene.unity`. That entry expects a folder of `.raw` files, imports them in filename order, and places them as direct children of `VolumeController` so the map plane, temporal clipper, axis labels, and controller parameters line up like the original project. Use `Import single raw with VolumeSTCube scene preset` when you only want to test one `.raw` file.
+
+If a selected raw folder contains more or fewer than the original eight layer files, the stack importer can repack compatible raw files into eight chunks before loading them. Each `.raw` file must have a matching `.raw.ini`, and all files must share the same `dimx`, `dimy`, format, endianness, and skip settings.
+
+After import, select `VolumeController` to adjust the original scene layout in the Inspector:
+
+```text
+Layer spacing scale
+Layer Y offset
+Map X/Z offset
+Map X/Z scale
+```
+
+Click `Apply layout to imported volumes` after changing these values. This is useful when tuning the vertical spacing between time layers or aligning the volume stack with the China map plane.
 
 ### 2. Render From CSV
 
@@ -221,9 +286,30 @@ VolumeSTCubeView view = VolumeSTCubeAPI.CreateViewFromPoints(
 );
 ```
 
-### 5. Import CSV And Generate Raw In Unity
+### 5. Run The Original Preprocessing From Unity
 
-Use this when the input CSV contains point samples and Unity should generate `.raw/.ini` before rendering.
+Use this for the same style of result as the original demo: China map, height/time axis, kriging interpolation, China boundary clipping, 3D smoothing, and raw stack layout.
+
+Unity menu:
+
+```text
+Volume Rendering > Load dataset > Run original Python preprocessing and import raw stack
+```
+
+Select `DataTransformationModule`. The Python environment must have the original script dependencies installed, such as `geopandas`, `pykrige`, `pyproj`, `pandas`, `numpy`, and `tqdm`.
+
+From C#, if the raw files have already been generated:
+
+```csharp
+VolumeSTCubeView view = VolumeSTCubeAPI.CreateViewFromRawDirectory(
+    "C:/path/to/DataTransformationModule/UnityRawData",
+    VolumeSTCubeConfig.Default("original_raw_stack")
+);
+```
+
+### 6. Quick CSV Preview In Unity
+
+Use this only when the input CSV contains point samples and you want an immediate preview. It does not run the original kriging, China clipping, and smoothing pipeline.
 
 Default CSV headers:
 
@@ -320,8 +406,8 @@ The original VolumeSTCube workflow is still available:
 ## Current Limitations
 
 - Unity rendering is preserved and still happens locally.
-- CSV/point-data input is converted to a runtime `VolumeDataset` using simple grid binning/splatting.
-- For high-quality scientific interpolation, the original Python preprocessing pipeline and kriging workflow may still be preferable.
+- CSV/point-data preview input is converted to a runtime `VolumeDataset` using simple grid binning/splatting.
+- For the paper/demo effect, use the original Python preprocessing menu or import the generated `UnityRawData` raw stack.
 - Server integration currently sends visualization specs; it does not render images or videos.
 
 ## Documentation

@@ -1,4 +1,6 @@
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using UnityEngine;
 
 namespace UnityVolumeRendering
@@ -136,6 +138,42 @@ namespace UnityVolumeRendering
             return CreateView(data, config);
         }
 
+        public static VolumeSTCubeView CreateViewFromRawDirectory(string rawDirectory, VolumeSTCubeConfig config = null)
+        {
+            if (string.IsNullOrEmpty(rawDirectory) || !Directory.Exists(rawDirectory))
+            {
+                Debug.LogError($"VolumeSTCubeAPI.CreateViewFromRawDirectory failed: directory does not exist: {rawDirectory}");
+                return null;
+            }
+
+            List<string> rawFiles = Directory.GetFiles(rawDirectory, "*.raw", SearchOption.TopDirectoryOnly)
+                .OrderBy(path => path, NaturalPathComparer.Instance)
+                .ToList();
+
+            if (rawFiles.Count == 0)
+            {
+                Debug.LogError($"VolumeSTCubeAPI.CreateViewFromRawDirectory failed: no .raw files were found in: {rawDirectory}");
+                return null;
+            }
+
+            VolumeSTCubeData data = new VolumeSTCubeData
+            {
+                datasetName = Path.GetFileName(rawDirectory)
+            };
+            data.rawFilePaths.AddRange(rawFiles);
+            for (int i = 0; i < rawFiles.Count; i++)
+                data.iniFilePaths.Add(rawFiles[i] + ".ini");
+
+            if (config == null)
+                config = VolumeSTCubeConfig.Default(data.datasetName);
+
+            config.datasetName = string.IsNullOrEmpty(config.datasetName) ? data.datasetName : config.datasetName;
+            config.autoGroupUnderVolumeController = true;
+
+            VolumeSTCubeOriginalSceneAdapter.ClearExistingVolumes(VolumeSTCubeOriginalSceneAdapter.EnsureController());
+            return CreateView(data, config);
+        }
+
         public static VolumeSTCubeView CreateViewFromPoints(
             IList<float> x,
             IList<float> y,
@@ -224,6 +262,54 @@ namespace UnityVolumeRendering
 
             for (int i = 0; i < source.Count; i++)
                 target.Add(source[i]);
+        }
+
+        private sealed class NaturalPathComparer : IComparer<string>
+        {
+            public static readonly NaturalPathComparer Instance = new NaturalPathComparer();
+
+            public int Compare(string left, string right)
+            {
+                string a = Path.GetFileName(left);
+                string b = Path.GetFileName(right);
+                int ai = 0;
+                int bi = 0;
+
+                while (ai < a.Length && bi < b.Length)
+                {
+                    if (char.IsDigit(a[ai]) && char.IsDigit(b[bi]))
+                    {
+                        long av = ReadNumber(a, ref ai);
+                        long bv = ReadNumber(b, ref bi);
+                        int numberCompare = av.CompareTo(bv);
+                        if (numberCompare != 0)
+                            return numberCompare;
+                    }
+                    else
+                    {
+                        int charCompare = char.ToUpperInvariant(a[ai]).CompareTo(char.ToUpperInvariant(b[bi]));
+                        if (charCompare != 0)
+                            return charCompare;
+
+                        ai++;
+                        bi++;
+                    }
+                }
+
+                return a.Length.CompareTo(b.Length);
+            }
+
+            private static long ReadNumber(string value, ref int index)
+            {
+                long result = 0;
+                while (index < value.Length && char.IsDigit(value[index]))
+                {
+                    result = result * 10 + value[index] - '0';
+                    index++;
+                }
+
+                return result;
+            }
         }
     }
 }

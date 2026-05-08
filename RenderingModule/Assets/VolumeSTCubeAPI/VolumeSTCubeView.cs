@@ -12,6 +12,7 @@ namespace UnityVolumeRendering
         public VolumeSTCubeConfig config;
         public VolumeSTCubeData data;
         public bool isVisible = true;
+        public bool ownsRootObject = true;
 
         public void SetVisible(bool visible)
         {
@@ -87,6 +88,28 @@ namespace UnityVolumeRendering
 
         public void Destroy()
         {
+            if (!ownsRootObject)
+            {
+                VolumeControllerObject controller = rootObject != null ? rootObject.GetComponent<VolumeControllerObject>() : null;
+                for (int i = 0; i < volumeObjects.Count; i++)
+                {
+                    if (volumeObjects[i] == null)
+                        continue;
+
+                    if (Application.isPlaying)
+                        Object.Destroy(volumeObjects[i]);
+                    else
+                        Object.DestroyImmediate(volumeObjects[i]);
+                }
+
+                if (controller != null && config != null)
+                    VolumeSTCubeOriginalSceneAdapter.RefreshController(controller, config.renderMode);
+
+                volumeObjects.Clear();
+                rootObject = null;
+                return;
+            }
+
             if (rootObject == null)
                 return;
 

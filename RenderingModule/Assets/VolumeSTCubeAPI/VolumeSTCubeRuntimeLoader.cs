@@ -9,19 +9,10 @@ namespace UnityVolumeRendering
     {
         public static VolumeSTCubeView LoadRawDataset(VolumeSTCubeData data, VolumeSTCubeConfig config)
         {
-            GameObject root = new GameObject($"VolumeSTCubeView_{config.viewId}");
-            GameObject parent = root;
-
-            if (config.autoGroupUnderVolumeController)
-            {
-                GameObject controller = GameObject.Find("VolumeController");
-                if (controller == null)
-                    controller = new GameObject("VolumeController");
-
-                root.transform.SetParent(controller.transform, false);
-            }
-
             List<GameObject> createdObjects = new List<GameObject>();
+            VolumeControllerObject sceneController = config.autoGroupUnderVolumeController ? VolumeSTCubeOriginalSceneAdapter.EnsureController() : null;
+            GameObject ownedRoot = sceneController == null && data.rawFilePaths.Count > 1 ? new GameObject($"VolumeSTCubeView_{config.viewId}") : null;
+            GameObject root = sceneController != null ? sceneController.gameObject : ownedRoot;
 
             for (int i = 0; i < data.rawFilePaths.Count; i++)
             {
@@ -29,7 +20,7 @@ namespace UnityVolumeRendering
                 if (string.IsNullOrEmpty(rawPath) || !File.Exists(rawPath))
                 {
                     Debug.LogError($"VolumeSTCubeRuntimeLoader.LoadRawDataset failed: raw file does not exist: {rawPath}");
-                    DestroyGameObject(root);
+                    DestroyRawLoadArtifacts(ownedRoot, createdObjects);
                     return null;
                 }
 
@@ -38,7 +29,7 @@ namespace UnityVolumeRendering
                 if (iniData == null)
                 {
                     Debug.LogError($"VolumeSTCubeRuntimeLoader.LoadRawDataset failed: missing or invalid ini file for {rawPath}. Expected {iniPath}");
-                    DestroyGameObject(root);
+                    DestroyRawLoadArtifacts(ownedRoot, createdObjects);
                     return null;
                 }
 
@@ -47,7 +38,7 @@ namespace UnityVolumeRendering
                 if (dataset == null)
                 {
                     Debug.LogError($"VolumeSTCubeRuntimeLoader.LoadRawDataset failed: RawDatasetImporter returned null for {rawPath}.");
-                    DestroyGameObject(root);
+                    DestroyRawLoadArtifacts(ownedRoot, createdObjects);
                     return null;
                 }
 
@@ -57,14 +48,25 @@ namespace UnityVolumeRendering
                 VolumeRenderedObject volumeObject = VolumeObjectFactory.CreateObject(dataset);
                 if (!ValidateCreatedVolumeObject(volumeObject, rawPath))
                 {
-                    DestroyGameObject(root);
+                    DestroyRawLoadArtifacts(ownedRoot, createdObjects);
                     return null;
                 }
 
-                volumeObject.transform.SetParent(parent.transform, false);
-                ApplyRenderMode(volumeObject, config.renderMode);
+                if (sceneController != null)
+                    VolumeSTCubeOriginalSceneAdapter.AttachVolume(volumeObject, sceneController);
+                else if (root != null)
+                    volumeObject.transform.SetParent(root.transform, false);
+                else
+                    root = volumeObject.gameObject;
+
+                if (sceneController == null && config.renderMode != VolumeSTCubeRenderMode.Volume)
+                    ApplyRenderMode(volumeObject, config.renderMode);
+
                 createdObjects.Add(volumeObject.gameObject);
             }
+
+            if (sceneController != null)
+                VolumeSTCubeOriginalSceneAdapter.RefreshController(sceneController, config.renderMode);
 
             VolumeSTCubeView view = new VolumeSTCubeView
             {
@@ -74,10 +76,12 @@ namespace UnityVolumeRendering
                 volumeObjects = createdObjects,
                 config = config,
                 data = data,
-                isVisible = true
+                isVisible = true,
+                ownsRootObject = sceneController == null
             };
 
-            view.ApplyTransform(config.position, config.rotation, config.scale);
+            if (config.position != Vector3.zero || config.rotation != Vector3.zero || config.scale != Vector3.one)
+                view.ApplyTransform(config.position, config.rotation, config.scale);
             if (!Mathf.Approximately(config.opacity, 1.0f))
                 view.ApplyOpacity(config.opacity);
             if (config.timeMin != 0.0f || config.timeMax != 1.0f)
@@ -196,6 +200,15 @@ namespace UnityVolumeRendering
                 Object.Destroy(obj);
             else
                 Object.DestroyImmediate(obj);
+        }
+
+        private static void DestroyRawLoadArtifacts(GameObject ownedRoot, List<GameObject> createdObjects)
+        {
+            for (int i = 0; i < createdObjects.Count; i++)
+                DestroyGameObject(createdObjects[i]);
+
+            if (ownedRoot != null)
+                DestroyGameObject(ownedRoot);
         }
 
         private static VolumeDataset CreateDatasetFromPointData(VolumeSTCubeData data, VolumeSTCubeConfig config)

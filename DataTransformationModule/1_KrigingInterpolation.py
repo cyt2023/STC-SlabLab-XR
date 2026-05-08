@@ -24,6 +24,11 @@ js_box[2],js_box[3] = transformer.transform(js_box[2],js_box[3])
 width = 175
 height = 175
 expand_ratio = 2
+layer_count = int(os.environ.get('VOLUMESTC_LAYER_COUNT', '8'))
+time_width = int(os.environ.get('VOLUMESTC_TIME_WIDTH', '552'))
+width = int(os.environ.get('VOLUMESTC_GRID_WIDTH', width))
+height = int(os.environ.get('VOLUMESTC_GRID_HEIGHT', height))
+expand_ratio = int(os.environ.get('VOLUMESTC_EXPAND_RATIO', expand_ratio))
 startTime = 0
 endTime = 1
 variogram_model = 'linear'
@@ -61,11 +66,11 @@ def Kriging(vals):
         # print('Error! max_kriging == mean_kriging')
     return z1
 
-for slice in range(0,8):
+for slice in range(0, layer_count):
     res = []
-    print(slice)
-    startTime = 0 + 552 * slice
-    endTime = 0 + 552 * (slice+1)
+    print(f'slice:{slice + 1}/{layer_count}, time width:{time_width}, grid:{width}x{height}, expand:{expand_ratio}')
+    startTime = 0 + time_width * slice
+    endTime = 0 + time_width * (slice+1)
     for i in tqdm(range(startTime, endTime)):
         targetAQIPath = os.path.join(HERE, 'exampleData', 'data_merged', f'LOC_AQI_{i}.csv')
         vals = pd.read_csv(targetAQIPath)

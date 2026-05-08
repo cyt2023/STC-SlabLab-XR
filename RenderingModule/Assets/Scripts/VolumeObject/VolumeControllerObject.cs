@@ -70,6 +70,11 @@ namespace UnityVolumeRendering
         [SerializeField, HideInInspector]
         private bool cubicInterpolationEnabled = false;
 
+        [Header("VolumeSTCube Scene Layout")]
+        public float originalSceneLayerSpacingScale = 1.0f;
+        public float originalSceneLayerYOffset = 0.0f;
+        public Vector2 originalSceneHorizontalOffset = Vector2.zero;
+        public Vector2 originalSceneHorizontalScale = Vector2.one;
         // 计算渲染体高度
         [SerializeField, HideInInspector]
         private float volumeHeight = 0;

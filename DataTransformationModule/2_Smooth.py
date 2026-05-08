@@ -8,9 +8,17 @@ import time
 import geopandas as gpd
 
 HERE = os.path.dirname(__file__)
-for index in range(0,8):
-    print(f'index:{index + 1}/8')
-    interpolateFileName = f"volume_linear_timeWidth_{0 + index * 552}_{0 + (index+1) * 552}_definition_175_175_expand_ratio_2_sill_test"
+layer_count = int(os.environ.get('VOLUMESTC_LAYER_COUNT', '8'))
+time_width = int(os.environ.get('VOLUMESTC_TIME_WIDTH', '552'))
+grid_width = int(os.environ.get('VOLUMESTC_GRID_WIDTH', '175'))
+grid_height = int(os.environ.get('VOLUMESTC_GRID_HEIGHT', '175'))
+expand_ratio = int(os.environ.get('VOLUMESTC_EXPAND_RATIO', '2'))
+spatial_window_radius = int(os.environ.get('VOLUMESTC_SPATIAL_RADIUS', '2'))
+temporal_window_radius = int(os.environ.get('VOLUMESTC_TEMPORAL_RADIUS', '24'))
+
+for index in range(0, layer_count):
+    print(f'index:{index + 1}/{layer_count}, time width:{time_width}, grid:{grid_width}x{grid_height}, expand:{expand_ratio}')
+    interpolateFileName = f"volume_linear_timeWidth_{0 + index * time_width}_{0 + (index+1) * time_width}_definition_{grid_width}_{grid_height}_expand_ratio_{expand_ratio}_sill_test"
     # fileName = 'volume_linear_timeWidth_0_512_definition_175_175_expand_ratio_2_sill'
     importDataPath = os.path.join(HERE, 'InterpolateResult', f'{interpolateFileName}.json')
 
@@ -19,15 +27,12 @@ for index in range(0,8):
     xLength = pd_test_pred['xLength'].values[0]
     yLength = pd_test_pred['yLength'].values[0]
     zLength = pd_test_pred['zLength'].values[0]
-    spatial_window_radius = 2
-    temporal_window_radius = 24
-
     if(index != 0):
-        prevFileName = f"volume_linear_timeWidth_{0 + (index-1) * 552}_{0 + (index) * 552}_definition_175_175_expand_ratio_2_sill_test"
+        prevFileName = f"volume_linear_timeWidth_{0 + (index-1) * time_width}_{0 + (index) * time_width}_definition_{grid_width}_{grid_height}_expand_ratio_{expand_ratio}_sill_test"
         prevDataPath = os.path.join(HERE, 'InterpolateResult',  f'{prevFileName}.json')
         prev_pd_test_pred = pd.read_json(prevDataPath)
-    if(index != 7):
-        nextFileName = f"volume_linear_timeWidth_{0 + (index+1) * 552}_{0 + (index+2) * 552}_definition_175_175_expand_ratio_2_sill_test"
+    if(index != layer_count - 1):
+        nextFileName = f"volume_linear_timeWidth_{0 + (index+1) * time_width}_{0 + (index+2) * time_width}_definition_{grid_width}_{grid_height}_expand_ratio_{expand_ratio}_sill_test"
         nextDataPath = os.path.join(HERE, 'InterpolateResult', f'{nextFileName}.json')
         next_pd_test_pred = pd.read_json(nextDataPath)
 
@@ -51,7 +56,7 @@ for index in range(0,8):
                     start_y = max(0, y - _spatial_window_radius)
                     end_y = min(yLength, y + _spatial_window_radius)
                     window = temp_data[start_t:end_t, start_x:end_x, start_y:end_y]
-                    if(index != 7 and start_t != t - _temporal_window_radius):
+                    if(index != layer_count - 1 and start_t != t - _temporal_window_radius):
                         window = np.append(window.flatten(), next_data[zLength - temporal_window_radius + t: zLength, start_x:end_x, start_y:end_y].flatten(), axis=0)
                     if(index != 0 and end_t != t + _temporal_window_radius):
                         window = np.append(window.flatten(), prev_data[0: t + _temporal_window_radius - zLength, start_x:end_x, start_y:end_y].flatten(), axis=0)
