@@ -14,13 +14,12 @@ namespace UnityVolumeRendering
         private const string DefaultDataModuleRelativePath = "../../DataTransformationModule";
         private const int PythonStepTimeoutMilliseconds = 30 * 60 * 1000;
 
-        [MenuItem("Volume Rendering/Load dataset/Run original Python preprocessing and import raw stack")]
+        [MenuItem("Volume Rendering/Load dataset/Preprocess CSV and load as XY+T", false, 20)]
         private static void RunOriginalPreprocessingAndImport()
         {
             RunPreprocessingAndImport(PreprocessProfile.Full);
         }
 
-        [MenuItem("Volume Rendering/Load dataset/Run QUICK original Python preprocessing test and import raw stack")]
         private static void RunQuickOriginalPreprocessingAndImport()
         {
             RunPreprocessingAndImport(PreprocessProfile.Quick);
@@ -78,6 +77,8 @@ namespace UnityVolumeRendering
                 config.autoGroupUnderVolumeController = true;
                 config.renderMode = VolumeSTCubeRenderMode.Volume;
                 config.opacity = 0.5f;
+                config.timeAxis = VolumeSTCubeTimeAxis.Z;
+                config.showTimeline = true;
 
                 VolumeSTCubeView view = VolumeSTCubeAPI.CreateViewFromRawDirectory(rawOutputDir, config);
                 if (view == null)

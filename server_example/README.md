@@ -17,7 +17,7 @@ uvicorn main:app --reload --host 0.0.0.0 --port 8000
 ## Endpoints
 
 - `GET /api/volumestcube/example`
-  - Returns a JSON spec pointing to the first `.raw` file found in `DataTransformationModule/UnityRawData/`.
+  - Returns a JSON spec containing every naturally sorted `.raw/.raw.ini` pair found in `DataTransformationModule/UnityRawData/`.
 
 - `POST /api/volumestcube/spec`
   - Accepts raw-file or point-data view/config fields and returns a VolumeSTCube JSON spec.
@@ -28,10 +28,20 @@ Example POST body:
 {
   "viewId": "custom_server_view",
   "datasetName": "air_pollution_example",
-  "rawFiles": ["/absolute/path/to/file.raw"],
-  "iniFiles": ["/absolute/path/to/file.raw.ini"]
+  "rawFiles": ["/absolute/path/to/time_0.raw", "/absolute/path/to/time_1.raw"],
+  "iniFiles": ["/absolute/path/to/time_0.raw.ini", "/absolute/path/to/time_1.raw.ini"],
+  "render": {
+    "mode": "Volume",
+    "dataLayout": "Auto",
+    "showTimeline": true,
+    "opacity": 0.8
+  }
 }
 ```
+
+`rawFiles` and `iniFiles` are ordered, positional lists and must have equal lengths. `render.dataLayout` accepts `Auto`, `XYTime`, or `XYZTimeSeries`; use `Auto` unless the file naming convention is ambiguous.
+
+Interactive request/response documentation is available at `http://localhost:8000/docs` while the server is running. The request model documents render, transform, filter, point-grid, CSV-column, and point fields.
 
 Point-data POST body:
 
@@ -84,3 +94,12 @@ CSV point-data POST body:
 2. Add `VolumeSTCubeServerClient` to a GameObject.
 3. Keep `serverBaseUrl` as `http://localhost:8000`.
 4. Call `LoadExampleFromServer()` from UI, script, or the inspector context you prefer.
+
+```csharp
+VolumeSTCubeServerClient client = GetComponent<VolumeSTCubeServerClient>();
+client.ViewLoaded += view => Debug.Log($"Loaded {view.viewId}");
+client.RequestFailed += error => statusText.text = error;
+client.LoadExampleFromServer();
+```
+
+`LoadExampleFromServer()` performs the example GET. `LoadSpecFromUrl(url)` performs a GET against a custom spec endpoint. `SendJsonAndRender(jsonBody)` posts a typed request to `/api/volumestcube/spec`.

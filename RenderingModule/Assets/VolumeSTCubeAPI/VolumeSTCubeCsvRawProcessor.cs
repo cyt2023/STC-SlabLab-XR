@@ -5,9 +5,9 @@ using UnityEngine;
 
 namespace UnityVolumeRendering
 {
-    public static class VolumeSTCubeCsvRawProcessor
+    internal static class VolumeSTCubeCsvRawProcessor
     {
-        public static bool TryProcess(VolumeSTCubeData source, VolumeSTCubeConfig config, out VolumeSTCubeData rawData)
+        internal static bool TryProcess(VolumeSTCubeData source, VolumeSTCubeConfig config, out VolumeSTCubeData rawData)
         {
             rawData = null;
 

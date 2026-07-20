@@ -1,3 +1,4 @@
+using System;
 using System.Collections;
 using System.Text;
 using UnityEngine;
@@ -10,6 +11,11 @@ namespace UnityVolumeRendering
         public string serverBaseUrl = "http://localhost:8000";
         public string exampleEndpoint = "/api/volumestcube/example";
         public string specEndpoint = "/api/volumestcube/spec";
+
+        /// <summary>Raised after a server response has created a Unity view.</summary>
+        public event Action<VolumeSTCubeView> ViewLoaded;
+        /// <summary>Raised for transport, server, JSON, or rendering failures.</summary>
+        public event Action<string> RequestFailed;
 
         public void LoadExampleFromServer()
         {
@@ -54,7 +60,9 @@ namespace UnityVolumeRendering
         {
             if (request.result != UnityWebRequest.Result.Success)
             {
-                Debug.LogError($"VolumeSTCubeServerClient: request failed: {request.error}");
+                string error = $"VolumeSTCubeServerClient request failed: {request.error}";
+                Debug.LogError(error);
+                RequestFailed?.Invoke(error);
                 return;
             }
 
@@ -63,9 +71,16 @@ namespace UnityVolumeRendering
             Debug.Log("VolumeSTCubeServerClient: render started.");
             VolumeSTCubeView view = VolumeSTCubeAPI.CreateViewFromJson(json);
             if (view != null)
+            {
                 Debug.Log($"VolumeSTCubeServerClient: render succeeded for viewId '{view.viewId}'.");
+                ViewLoaded?.Invoke(view);
+            }
             else
-                Debug.LogError("VolumeSTCubeServerClient: render failed.");
+            {
+                const string error = "VolumeSTCubeServerClient: response was received, but Unity view creation failed.";
+                Debug.LogError(error);
+                RequestFailed?.Invoke(error);
+            }
         }
     }
 }

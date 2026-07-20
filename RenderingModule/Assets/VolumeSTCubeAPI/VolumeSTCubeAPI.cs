@@ -1,14 +1,16 @@
 using System.Collections.Generic;
-using System.IO;
-using System.Linq;
 using UnityEngine;
 
 namespace UnityVolumeRendering
 {
+    /// <summary>
+    /// Public facade for creating and controlling VolumeSTCube views.
+    /// External scripts should depend on this class instead of renderer internals.
+    /// </summary>
     public static class VolumeSTCubeAPI
     {
-        private static readonly Dictionary<string, VolumeSTCubeView> views = new Dictionary<string, VolumeSTCubeView>();
-
+        /// <summary>Creates a managed view from RAW paths, CSV input, or point arrays.</summary>
+        /// <returns>The created view, or null when validation or loading fails.</returns>
         public static VolumeSTCubeView CreateView(VolumeSTCubeData data, VolumeSTCubeConfig config)
         {
             if (data == null || !data.Validate())
@@ -17,8 +19,12 @@ namespace UnityVolumeRendering
                 return null;
             }
 
+            data = data.CopyForLoad();
+
             if (config == null)
                 config = VolumeSTCubeConfig.Default(string.Empty);
+            else
+                config = config.CopyForLoad();
 
             if (string.IsNullOrEmpty(config.viewId))
                 config.viewId = string.IsNullOrEmpty(data.datasetName) ? System.Guid.NewGuid().ToString("N") : data.datasetName;
@@ -26,7 +32,7 @@ namespace UnityVolumeRendering
             if (string.IsNullOrEmpty(data.datasetName))
                 data.datasetName = config.datasetName;
 
-            if (views.ContainsKey(config.viewId))
+            if (VolumeSTCubeViewRegistry.Contains(config.viewId))
                 DestroyView(config.viewId);
 
             VolumeSTCubeView view;
@@ -60,10 +66,12 @@ namespace UnityVolumeRendering
                 return null;
             }
 
-            views[config.viewId] = view;
+            VolumeSTCubeViewRegistry.AddOrReplace(view);
+            view.CreateTimeline();
             return view;
         }
 
+        /// <summary>Creates a view from the JSON schema documented in docs/API_USAGE.md.</summary>
         public static VolumeSTCubeView CreateViewFromJson(string json)
         {
             VolumeSTCubeJsonSpec spec = VolumeSTCubeJsonModels.FromJson(json);
@@ -138,40 +146,51 @@ namespace UnityVolumeRendering
             return CreateView(data, config);
         }
 
+        /// <summary>
+        /// Loads every top-level .raw file in a directory using its matching .raw.ini file.
+        /// The layout is auto-detected as XY+T or XYZ+T unless config.dataLayout overrides it.
+        /// </summary>
         public static VolumeSTCubeView CreateViewFromRawDirectory(string rawDirectory, VolumeSTCubeConfig config = null)
         {
-            if (string.IsNullOrEmpty(rawDirectory) || !Directory.Exists(rawDirectory))
-            {
-                Debug.LogError($"VolumeSTCubeAPI.CreateViewFromRawDirectory failed: directory does not exist: {rawDirectory}");
-                return null;
-            }
+            if (TryCreateViewFromRawDirectory(rawDirectory, config, out VolumeSTCubeView view, out string error))
+                return view;
 
-            List<string> rawFiles = Directory.GetFiles(rawDirectory, "*.raw", SearchOption.TopDirectoryOnly)
-                .OrderBy(path => path, NaturalPathComparer.Instance)
-                .ToList();
+            Debug.LogError($"VolumeSTCubeAPI.CreateViewFromRawDirectory failed: {error}");
+            return null;
+        }
 
-            if (rawFiles.Count == 0)
-            {
-                Debug.LogError($"VolumeSTCubeAPI.CreateViewFromRawDirectory failed: no .raw files were found in: {rawDirectory}");
-                return null;
-            }
+        /// <summary>
+        /// Non-throwing RAW-directory loader for callers that need a user-facing error message.
+        /// </summary>
+        /// <param name="rawDirectory">Folder containing top-level .raw and .raw.ini pairs.</param>
+        /// <param name="config">Optional rendering configuration.</param>
+        /// <param name="view">Created view when the method returns true.</param>
+        /// <param name="error">Failure description when the method returns false.</param>
+        public static bool TryCreateViewFromRawDirectory(
+            string rawDirectory,
+            VolumeSTCubeConfig config,
+            out VolumeSTCubeView view,
+            out string error)
+        {
+            view = null;
+            if (!VolumeSTCubeRawDirectorySource.TryCreate(rawDirectory, out VolumeSTCubeData data, out error))
+                return false;
 
-            VolumeSTCubeData data = new VolumeSTCubeData
-            {
-                datasetName = Path.GetFileName(rawDirectory)
-            };
-            data.rawFilePaths.AddRange(rawFiles);
-            for (int i = 0; i < rawFiles.Count; i++)
-                data.iniFilePaths.Add(rawFiles[i] + ".ini");
-
-            if (config == null)
-                config = VolumeSTCubeConfig.Default(data.datasetName);
-
-            config.datasetName = string.IsNullOrEmpty(config.datasetName) ? data.datasetName : config.datasetName;
+            config = config != null
+                ? config.CopyForLoad()
+                : VolumeSTCubeConfig.Default(data.datasetName);
+            if (string.IsNullOrEmpty(config.datasetName))
+                config.datasetName = data.datasetName;
             config.autoGroupUnderVolumeController = true;
+            config.dataLayout = VolumeSTCubeDataLayoutDetector.Resolve(data, config.dataLayout);
 
             VolumeSTCubeOriginalSceneAdapter.ClearExistingVolumes(VolumeSTCubeOriginalSceneAdapter.EnsureController());
-            return CreateView(data, config);
+            view = CreateView(data, config);
+            if (view != null)
+                return true;
+
+            error = $"Unity failed to build the '{data.datasetName}' view. Check the Console for renderer details.";
+            return false;
         }
 
         public static VolumeSTCubeView CreateViewFromPoints(
@@ -234,25 +253,20 @@ namespace UnityVolumeRendering
                 return false;
 
             view.Destroy();
-            views.Remove(viewId);
+            VolumeSTCubeViewRegistry.Remove(viewId);
             return true;
         }
 
         public static void ClearAll()
         {
-            foreach (VolumeSTCubeView view in views.Values)
+            foreach (VolumeSTCubeView view in VolumeSTCubeViewRegistry.Snapshot())
                 view.Destroy();
-            views.Clear();
+            VolumeSTCubeViewRegistry.Clear();
         }
 
         public static VolumeSTCubeView GetView(string viewId)
         {
-            if (string.IsNullOrEmpty(viewId))
-                return null;
-
-            VolumeSTCubeView view;
-            views.TryGetValue(viewId, out view);
-            return view;
+            return VolumeSTCubeViewRegistry.Get(viewId);
         }
 
         private static void CopyValues(IList<float> source, List<float> target)
@@ -264,52 +278,5 @@ namespace UnityVolumeRendering
                 target.Add(source[i]);
         }
 
-        private sealed class NaturalPathComparer : IComparer<string>
-        {
-            public static readonly NaturalPathComparer Instance = new NaturalPathComparer();
-
-            public int Compare(string left, string right)
-            {
-                string a = Path.GetFileName(left);
-                string b = Path.GetFileName(right);
-                int ai = 0;
-                int bi = 0;
-
-                while (ai < a.Length && bi < b.Length)
-                {
-                    if (char.IsDigit(a[ai]) && char.IsDigit(b[bi]))
-                    {
-                        long av = ReadNumber(a, ref ai);
-                        long bv = ReadNumber(b, ref bi);
-                        int numberCompare = av.CompareTo(bv);
-                        if (numberCompare != 0)
-                            return numberCompare;
-                    }
-                    else
-                    {
-                        int charCompare = char.ToUpperInvariant(a[ai]).CompareTo(char.ToUpperInvariant(b[bi]));
-                        if (charCompare != 0)
-                            return charCompare;
-
-                        ai++;
-                        bi++;
-                    }
-                }
-
-                return a.Length.CompareTo(b.Length);
-            }
-
-            private static long ReadNumber(string value, ref int index)
-            {
-                long result = 0;
-                while (index < value.Length && char.IsDigit(value[index]))
-                {
-                    result = result * 10 + value[index] - '0';
-                    index++;
-                }
-
-                return result;
-            }
-        }
     }
 }

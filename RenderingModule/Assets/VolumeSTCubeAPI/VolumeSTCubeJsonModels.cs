@@ -69,6 +69,17 @@ namespace UnityVolumeRendering
                     config.renderMode = mode;
                 config.showBoundingBox = render.showBoundingBox;
                 config.showTimeAxis = render.showTimeAxis;
+                VolumeSTCubeTimeAxis timeAxis;
+                if (Enum.TryParse(render.timeAxis, true, out timeAxis))
+                    config.timeAxis = timeAxis;
+                VolumeSTCubeDataLayout dataLayout;
+                if (Enum.TryParse(render.dataLayout, true, out dataLayout))
+                    config.dataLayout = dataLayout;
+                config.showTimeline = render.showTimeline;
+                config.timelineAutoPlay = render.timelineAutoPlay;
+                config.timelinePlaybackSeconds = render.timelinePlaybackSeconds;
+                config.timelineWindow = render.timelineWindow;
+                config.autoGroupUnderVolumeController = render.autoGroupUnderVolumeController;
                 config.enableInteraction = render.enableInteraction;
                 config.opacity = render.opacity;
             }
@@ -115,6 +126,13 @@ namespace UnityVolumeRendering
         public string mode = "Volume";
         public bool showBoundingBox = true;
         public bool showTimeAxis = true;
+        public string timeAxis = "Z";
+        public string dataLayout = "Auto";
+        public bool showTimeline = true;
+        public bool timelineAutoPlay = false;
+        public float timelinePlaybackSeconds = 10.0f;
+        public float timelineWindow = 0.05f;
+        public bool autoGroupUnderVolumeController = true;
         public bool enableInteraction = true;
         public float opacity = 1.0f;
     }

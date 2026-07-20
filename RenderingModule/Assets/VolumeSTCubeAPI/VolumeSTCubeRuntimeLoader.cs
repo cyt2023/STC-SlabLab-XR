@@ -5,13 +5,20 @@ using UnityEngine;
 
 namespace UnityVolumeRendering
 {
-    public static class VolumeSTCubeRuntimeLoader
+    internal static class VolumeSTCubeRuntimeLoader
     {
-        public static VolumeSTCubeView LoadRawDataset(VolumeSTCubeData data, VolumeSTCubeConfig config)
+        internal static VolumeSTCubeView LoadRawDataset(VolumeSTCubeData data, VolumeSTCubeConfig config)
         {
+            config.dataLayout = VolumeSTCubeDataLayoutDetector.Resolve(data, config.dataLayout);
+            if (config.dataLayout == VolumeSTCubeDataLayout.XYZTimeSeries)
+                return LoadXYZTimeSeries(data, config);
+
             List<GameObject> createdObjects = new List<GameObject>();
-            VolumeControllerObject sceneController = config.autoGroupUnderVolumeController ? VolumeSTCubeOriginalSceneAdapter.EnsureController() : null;
-            GameObject ownedRoot = sceneController == null && data.rawFilePaths.Count > 1 ? new GameObject($"VolumeSTCubeView_{config.viewId}") : null;
+            List<VolumeRenderedObject> createdVolumes = new List<VolumeRenderedObject>();
+            bool groupUnderController = config.autoGroupUnderVolumeController;
+            VolumeControllerObject sceneController = groupUnderController ? VolumeSTCubeOriginalSceneAdapter.EnsureController() : null;
+            RemoveXYZTimeSeriesMetadata(sceneController);
+            GameObject ownedRoot = !groupUnderController && data.rawFilePaths.Count > 1 ? new GameObject($"VolumeSTCubeView_{config.viewId}") : null;
             GameObject root = sceneController != null ? sceneController.gameObject : ownedRoot;
 
             for (int i = 0; i < data.rawFilePaths.Count; i++)
@@ -33,19 +40,7 @@ namespace UnityVolumeRendering
                     return null;
                 }
 
-                RawDatasetImporter importer = new RawDatasetImporter(rawPath, iniData.dimX, iniData.dimY, iniData.dimZ, iniData.format, iniData.endianness, iniData.bytesToSkip);
-                VolumeDataset dataset = importer.Import();
-                if (dataset == null)
-                {
-                    Debug.LogError($"VolumeSTCubeRuntimeLoader.LoadRawDataset failed: RawDatasetImporter returned null for {rawPath}.");
-                    DestroyRawLoadArtifacts(ownedRoot, createdObjects);
-                    return null;
-                }
-
-                if (!string.IsNullOrEmpty(data.datasetName))
-                    dataset.datasetName = data.datasetName;
-
-                VolumeRenderedObject volumeObject = VolumeObjectFactory.CreateObject(dataset);
+                VolumeRenderedObject volumeObject = VolumeSTCubeRawVolumeFactory.Import(rawPath, iniPath, data.datasetName);
                 if (!ValidateCreatedVolumeObject(volumeObject, rawPath))
                 {
                     DestroyRawLoadArtifacts(ownedRoot, createdObjects);
@@ -54,19 +49,37 @@ namespace UnityVolumeRendering
 
                 if (sceneController != null)
                     VolumeSTCubeOriginalSceneAdapter.AttachVolume(volumeObject, sceneController);
-                else if (root != null)
+                else if (!groupUnderController && root != null)
                     volumeObject.transform.SetParent(root.transform, false);
-                else
+                else if (!groupUnderController)
                     root = volumeObject.gameObject;
 
                 if (sceneController == null && config.renderMode != VolumeSTCubeRenderMode.Volume)
                     ApplyRenderMode(volumeObject, config.renderMode);
 
                 createdObjects.Add(volumeObject.gameObject);
+                createdVolumes.Add(volumeObject);
+            }
+
+            if (groupUnderController && sceneController == null)
+                sceneController = VolumeSTCubeOriginalSceneAdapter.EnsureController(createdVolumes);
+
+            if (groupUnderController && sceneController == null)
+            {
+                Debug.LogError("VolumeSTCubeRuntimeLoader.LoadRawDataset failed: the scene controller could not be created after loading the volume objects.");
+                DestroyRawLoadArtifacts(ownedRoot, createdObjects);
+                return null;
             }
 
             if (sceneController != null)
-                VolumeSTCubeOriginalSceneAdapter.RefreshController(sceneController, config.renderMode);
+            {
+                root = sceneController.gameObject;
+                VolumeSTCubeOriginalSceneAdapter.RefreshController(
+                    sceneController,
+                    config.renderMode,
+                    config.timeAxis,
+                    config.dataLayout);
+            }
 
             VolumeSTCubeView view = new VolumeSTCubeView
             {
@@ -77,7 +90,7 @@ namespace UnityVolumeRendering
                 config = config,
                 data = data,
                 isVisible = true,
-                ownsRootObject = sceneController == null
+                ownsRootObject = !groupUnderController
             };
 
             if (config.position != Vector3.zero || config.rotation != Vector3.zero || config.scale != Vector3.one)
@@ -90,7 +103,75 @@ namespace UnityVolumeRendering
             return view;
         }
 
-        public static VolumeSTCubeView LoadPointPreview(VolumeSTCubeData data, VolumeSTCubeConfig config)
+        private static VolumeSTCubeView LoadXYZTimeSeries(VolumeSTCubeData data, VolumeSTCubeConfig config)
+        {
+            if (data.rawFilePaths == null || data.rawFilePaths.Count == 0)
+                return null;
+
+            // XYZ+T can be several gigabytes after Unity expands uint8 values and
+            // creates gradient textures. Keep only the selected time file loaded.
+            VolumeControllerObject controller = VolumeSTCubeOriginalSceneAdapter.EnsureController();
+            VolumeRenderedObject firstVolume = null;
+            if (controller == null)
+            {
+                string firstIni = ResolveIniPath(data, data.rawFilePaths[0], 0);
+                firstVolume = VolumeSTCubeRawVolumeFactory.Import(data.rawFilePaths[0], firstIni, data.datasetName);
+                if (!ValidateCreatedVolumeObject(firstVolume, data.rawFilePaths[0]))
+                    return null;
+                controller = VolumeSTCubeOriginalSceneAdapter.EnsureController(
+                    new List<VolumeRenderedObject> { firstVolume });
+            }
+
+            if (controller == null)
+            {
+                Debug.LogError("VolumeSTCubeRuntimeLoader.LoadXYZTimeSeries failed: no VolumeControllerObject could be created.");
+                DestroyGameObject(firstVolume != null ? firstVolume.gameObject : null);
+                return null;
+            }
+
+            VolumeSTCubeRawTimeSeries series = controller.GetComponent<VolumeSTCubeRawTimeSeries>();
+            if (series == null)
+                series = controller.gameObject.AddComponent<VolumeSTCubeRawTimeSeries>();
+            series.Configure(data.rawFilePaths, data.iniFilePaths, config.renderMode, config.opacity);
+
+            if (firstVolume != null)
+            {
+                VolumeSTCubeOriginalSceneAdapter.RefreshController(
+                    controller,
+                    config.renderMode,
+                    config.timeAxis,
+                    VolumeSTCubeDataLayout.XYZTimeSeries);
+                VolumeSTCubeOriginalSceneAdapter.ApplyOpacityPreset(controller, config.opacity);
+                series.AdoptLoadedVolume(0, firstVolume.gameObject);
+            }
+            else if (!series.LoadIndex(0, true))
+            {
+                Debug.LogError("VolumeSTCubeRuntimeLoader.LoadXYZTimeSeries failed to load the first time step.");
+                return null;
+            }
+
+            VolumeSTCubeView view = new VolumeSTCubeView
+            {
+                viewId = config.viewId,
+                datasetName = !string.IsNullOrEmpty(config.datasetName) ? config.datasetName : data.datasetName,
+                rootObject = controller.gameObject,
+                volumeObjects = new List<GameObject> { series.CurrentVolumeObject },
+                config = config,
+                data = data,
+                isVisible = true,
+                ownsRootObject = false
+            };
+
+            if (config.position != Vector3.zero || config.rotation != Vector3.zero || config.scale != Vector3.one)
+                view.ApplyTransform(config.position, config.rotation, config.scale);
+            if (config.timeMin != 0.0f || config.timeMax != 1.0f)
+                view.ApplyTimeFilter(config.timeMin, config.timeMax);
+
+            Debug.Log($"VolumeSTCube detected XYZ+Time: {data.rawFilePaths.Count} time files; only the selected XYZ volume is loaded.");
+            return view;
+        }
+
+        internal static VolumeSTCubeView LoadPointPreview(VolumeSTCubeData data, VolumeSTCubeConfig config)
         {
             if (data.HasCsvFile() && !data.HasPointData() && !LoadPointDataFromCsv(data))
                 return null;
@@ -126,39 +207,59 @@ namespace UnityVolumeRendering
             return view;
         }
 
-        public static VolumeSTCubeView LoadPointDataset(VolumeSTCubeData data, VolumeSTCubeConfig config)
+        internal static VolumeSTCubeView LoadPointDataset(VolumeSTCubeData data, VolumeSTCubeConfig config)
         {
             if (data.HasCsvFile() && !data.HasPointData() && !LoadPointDataFromCsv(data))
                 return null;
 
-            GameObject root = new GameObject($"VolumeSTCubeView_{config.viewId}");
-            GameObject parent = root;
-
-            if (config.autoGroupUnderVolumeController)
-            {
-                GameObject controller = GameObject.Find("VolumeController");
-                if (controller == null)
-                    controller = new GameObject("VolumeController");
-
-                root.transform.SetParent(controller.transform, false);
-            }
+            bool groupUnderController = config.autoGroupUnderVolumeController;
+            VolumeControllerObject sceneController = groupUnderController
+                ? VolumeSTCubeOriginalSceneAdapter.EnsureController()
+                : null;
+            GameObject ownedRoot = !groupUnderController
+                ? new GameObject($"VolumeSTCubeView_{config.viewId}")
+                : null;
+            GameObject root = sceneController != null ? sceneController.gameObject : ownedRoot;
 
             VolumeDataset dataset = CreateDatasetFromPointData(data, config);
             if (dataset == null)
             {
-                DestroyGameObject(root);
+                DestroyGameObject(ownedRoot);
                 return null;
             }
 
             VolumeRenderedObject volumeObject = VolumeObjectFactory.CreateObject(dataset);
             if (!ValidateCreatedVolumeObject(volumeObject, "point data"))
             {
-                DestroyGameObject(root);
+                DestroyGameObject(ownedRoot);
                 return null;
             }
 
-            volumeObject.transform.SetParent(parent.transform, false);
-            ApplyRenderMode(volumeObject, config.renderMode);
+            if (groupUnderController && sceneController == null)
+                sceneController = VolumeSTCubeOriginalSceneAdapter.EnsureController(new List<VolumeRenderedObject> { volumeObject });
+
+            if (groupUnderController && sceneController == null)
+            {
+                Debug.LogError("VolumeSTCubeRuntimeLoader.LoadPointDataset failed: the scene controller could not be created after generating the volume object.");
+                DestroyGameObject(volumeObject.gameObject);
+                return null;
+            }
+
+            if (sceneController != null)
+            {
+                VolumeSTCubeOriginalSceneAdapter.AttachVolume(volumeObject, sceneController);
+                VolumeSTCubeOriginalSceneAdapter.RefreshController(
+                    sceneController,
+                    config.renderMode,
+                    config.timeAxis,
+                    config.dataLayout);
+                root = sceneController.gameObject;
+            }
+            else
+            {
+                volumeObject.transform.SetParent(root.transform, false);
+                ApplyRenderMode(volumeObject, config.renderMode);
+            }
 
             VolumeSTCubeView view = new VolumeSTCubeView
             {
@@ -168,10 +269,12 @@ namespace UnityVolumeRendering
                 volumeObjects = new List<GameObject> { volumeObject.gameObject },
                 config = config,
                 data = data,
-                isVisible = true
+                isVisible = true,
+                ownsRootObject = !groupUnderController
             };
 
-            view.ApplyTransform(config.position, config.rotation, config.scale);
+            if (config.position != Vector3.zero || config.rotation != Vector3.zero || config.scale != Vector3.one)
+                view.ApplyTransform(config.position, config.rotation, config.scale);
             if (!Mathf.Approximately(config.opacity, 1.0f))
                 view.ApplyOpacity(config.opacity);
             if (config.timeMin != 0.0f || config.timeMax != 1.0f)
@@ -200,6 +303,21 @@ namespace UnityVolumeRendering
                 Object.Destroy(obj);
             else
                 Object.DestroyImmediate(obj);
+        }
+
+        private static void RemoveXYZTimeSeriesMetadata(VolumeControllerObject controller)
+        {
+            if (controller == null)
+                return;
+
+            VolumeSTCubeRawTimeSeries series = controller.GetComponent<VolumeSTCubeRawTimeSeries>();
+            if (series == null)
+                return;
+
+            if (Application.isPlaying)
+                Object.Destroy(series);
+            else
+                Object.DestroyImmediate(series);
         }
 
         private static void DestroyRawLoadArtifacts(GameObject ownedRoot, List<GameObject> createdObjects)
@@ -282,6 +400,7 @@ namespace UnityVolumeRendering
             dataset.dimZ = dimT;
             dataset.data = volumeData;
             dataset.scale = new Vector3(1.0f, 1.0f, Mathf.Max(0.1f, (float)dimT / Mathf.Max(dimX, dimY)));
+            // t occupies texture Z, while the rendered time direction is world Y.
             dataset.rotation = Quaternion.Euler(90.0f, 0.0f, 0.0f);
             dataset.FixDimensions();
 

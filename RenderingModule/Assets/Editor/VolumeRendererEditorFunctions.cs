@@ -1,4 +1,5 @@
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 using System.IO;
 using System.Collections.Generic;
@@ -11,7 +12,6 @@ namespace UnityVolumeRendering
 {
     public class VolumeRendererEditorFunctions
     {
-        [MenuItem("Volume Rendering/Load dataset/Load raw dataset")]
         private static void ShowDatasetImporter()
         {
             string file = EditorUtility.OpenFilePanel("Select a dataset to load", "DataFiles", "");
@@ -31,16 +31,15 @@ namespace UnityVolumeRendering
             }
         }
 
-        [MenuItem("Volume Rendering/Load dataset/Import CSV dataset")]
         private static void ImportCsvDataset()
         {
             if (!EditorUtility.DisplayDialog(
                 "Quick CSV import is not the original VolumeSTCube pipeline",
-                "This path only creates a quick Unity-side preview. For the paper/demo effect with the China map, axis labels, kriging, clipping, smoothing, and raw-stack layout, use \"Run original Python preprocessing and import raw stack\" instead.\n\nContinue with quick preview?",
+                "This path only creates a quick Unity-side preview. For the paper/demo effect with the China map, axis labels, kriging, clipping, smoothing, and raw-stack layout, use \"Preprocess CSV and load as XY+T\" instead.\n\nContinue with quick preview?",
                 "Quick preview",
                 "Use original pipeline"))
             {
-                EditorApplication.ExecuteMenuItem("Volume Rendering/Load dataset/Run original Python preprocessing and import raw stack");
+                EditorApplication.ExecuteMenuItem("Volume Rendering/Load dataset/Preprocess CSV and load as XY+T");
                 return;
             }
 
@@ -70,7 +69,7 @@ namespace UnityVolumeRendering
             Debug.Log($"CSV import succeeded. Generated raw data and created view '{view.viewId}'.");
         }
 
-        [MenuItem("Volume Rendering/Load dataset/Import raw stack with VolumeSTCube scene preset")]
+        [MenuItem("Volume Rendering/Load dataset/Load RAW folder (auto XY+T or XYZ+T)", false, 10)]
         private static void ImportRawStackWithOriginalScenePreset()
         {
             if (!ValidateOriginalSceneForImport())
@@ -93,7 +92,26 @@ namespace UnityVolumeRendering
                 return;
             }
 
-            if (rawFiles.Count != VolumeSTCubeOriginalSceneAdapter.OriginalLayerCount)
+            VolumeSTCubeDataLayout dataLayout = VolumeSTCubeDataLayoutDetector.DetectRawFiles(rawFiles);
+            if (dataLayout == VolumeSTCubeDataLayout.XYZTimeSeries)
+            {
+                DatasetIniData firstIni = DatasetIniReader.ParseIniFile(rawFiles[0] + ".ini");
+                string dimensions = firstIni != null
+                    ? $"{firstIni.dimX} x {firstIni.dimY} x {firstIni.dimZ}"
+                    : "unknown";
+                if (!EditorUtility.DisplayDialog(
+                    "Detected XYZ + Time dataset",
+                    $"Mode: {VolumeSTCubeDataLayoutDetector.Describe(dataLayout)}\n"
+                    + $"Time files: {rawFiles.Count}\n"
+                    + $"XYZ dimensions per time: {dimensions}\n\n"
+                    + "Unity will load one complete 3D time step at a time. The Timeline switches files, so the 30-file Hong Kong dataset is not flattened into Z and does not consume several GB at once.",
+                    "Import XYZ + Time",
+                    "Cancel"))
+                {
+                    return;
+                }
+            }
+            else if (rawFiles.Count != VolumeSTCubeOriginalSceneAdapter.OriginalLayerCount)
             {
                 if (!EditorUtility.DisplayDialog(
                     "Raw stack count does not match the original scene",
@@ -111,6 +129,7 @@ namespace UnityVolumeRendering
                 rawFiles = Directory.GetFiles(packedFolder, "*.raw", SearchOption.TopDirectoryOnly)
                     .OrderBy(path => path, NaturalPathComparer.Instance)
                     .ToList();
+                dataLayout = VolumeSTCubeDataLayout.XYTime;
             }
 
             List<string> missingIniFiles = rawFiles.Where(path => !File.Exists(path + ".ini")).ToList();
@@ -125,12 +144,17 @@ namespace UnityVolumeRendering
                 datasetName = Path.GetFileName(folder)
             };
             data.rawFilePaths.AddRange(rawFiles);
+            for (int i = 0; i < rawFiles.Count; i++)
+                data.iniFilePaths.Add(rawFiles[i] + ".ini");
 
             VolumeSTCubeConfig config = VolumeSTCubeConfig.Default(data.datasetName);
             config.datasetName = data.datasetName;
             config.autoGroupUnderVolumeController = true;
             config.renderMode = VolumeSTCubeRenderMode.Volume;
             config.opacity = 0.5f;
+            config.timeAxis = VolumeSTCubeTimeAxis.Z;
+            config.dataLayout = dataLayout;
+            config.showTimeline = true;
 
             VolumeSTCubeOriginalSceneAdapter.ClearExistingVolumes(VolumeSTCubeOriginalSceneAdapter.EnsureController());
             VolumeSTCubeView view = VolumeSTCubeAPI.CreateView(data, config);
@@ -141,12 +165,11 @@ namespace UnityVolumeRendering
             }
 
             Selection.activeGameObject = view.rootObject;
-            VolumeSTCubeOriginalSceneAdapter.SetTopDownCamera();
-            SceneView.lastActiveSceneView?.FrameSelected();
-            Debug.Log($"Imported {rawFiles.Count} raw files into VolumeController using the VolumeSTCube scene preset.");
+            VolumeSTCubeOriginalSceneAdapter.SetPresentationCamera();
+            AlignSceneViewToMainCamera();
+            Debug.Log($"Imported {rawFiles.Count} raw files as {VolumeSTCubeDataLayoutDetector.Describe(dataLayout)} using the VolumeSTCube scene preset.");
         }
 
-        [MenuItem("Volume Rendering/Load dataset/Import single raw with VolumeSTCube scene preset")]
         private static void ImportSingleRawWithOriginalScenePreset()
         {
             if (!ValidateOriginalSceneForImport())
@@ -178,6 +201,9 @@ namespace UnityVolumeRendering
             config.autoGroupUnderVolumeController = true;
             config.renderMode = VolumeSTCubeRenderMode.Volume;
             config.opacity = 0.5f;
+            config.timeAxis = VolumeSTCubeTimeAxis.Z;
+            config.dataLayout = VolumeSTCubeDataLayout.XYTime;
+            config.showTimeline = true;
 
             VolumeSTCubeOriginalSceneAdapter.ClearExistingVolumes(VolumeSTCubeOriginalSceneAdapter.EnsureController());
             VolumeSTCubeView view = VolumeSTCubeAPI.CreateView(data, config);
@@ -188,24 +214,59 @@ namespace UnityVolumeRendering
             }
 
             Selection.activeGameObject = view.rootObject;
-            VolumeSTCubeOriginalSceneAdapter.SetTopDownCamera();
-            SceneView.lastActiveSceneView?.FrameSelected();
+            VolumeSTCubeOriginalSceneAdapter.SetPresentationCamera();
+            AlignSceneViewToMainCamera();
             Debug.Log($"Imported raw file into VolumeController using the VolumeSTCube scene preset: {file}");
         }
 
-        [MenuItem("Volume Rendering/Camera/Set top-down visualization camera")]
-        private static void SetTopDownVisualizationCamera()
+        [MenuItem("Volume Rendering/Camera/Set angled presentation camera")]
+        private static void SetAngledPresentationCamera()
         {
-            VolumeSTCubeOriginalSceneAdapter.SetTopDownCamera();
-            SceneView.lastActiveSceneView?.Repaint();
-            Debug.Log("Main Camera was moved to a top-down orthographic view of the current visualization.");
+            VolumeSTCubeOriginalSceneAdapter.SetPresentationCamera();
+            AlignSceneViewToMainCamera();
+            Debug.Log("Main Camera and Scene view were moved to the angled presentation view.");
         }
 
-        [MenuItem("Volume Rendering/Load dataset/Clear imported VolumeSTCube volumes")]
+        private static void AlignSceneViewToMainCamera()
+        {
+            Camera camera = Camera.main;
+            SceneView sceneView = SceneView.lastActiveSceneView;
+            if (camera == null || sceneView == null)
+                return;
+
+            sceneView.AlignViewToObject(camera.transform);
+            sceneView.Repaint();
+        }
+
+        [MenuItem("Volume Rendering/Timeline/Use Z as time axis and enable timeline")]
+        private static void EnableZTimeAxisAndTimeline()
+        {
+            VolumeControllerObject controller = UnityEngine.Object.FindObjectOfType<VolumeControllerObject>();
+            if (controller == null)
+            {
+                Debug.LogError("No VolumeControllerObject was found in the current scene.");
+                return;
+            }
+
+            VolumeSTCubeRenderMode renderMode = controller.GetRenderMode() == RenderMode.IsosurfaceRendering
+                ? VolumeSTCubeRenderMode.Surface
+                : VolumeSTCubeRenderMode.Volume;
+            VolumeSTCubeOriginalSceneAdapter.RefreshController(controller, renderMode, VolumeSTCubeTimeAxis.Z);
+            EditorSceneManager.MarkSceneDirty(controller.gameObject.scene);
+            SceneView.lastActiveSceneView?.Repaint();
+            Debug.Log("VolumeSTCube now stores t in texture Z and stacks it on world Y above the map. The runtime timeline will appear in Play Mode.");
+        }
+
+        [MenuItem("Volume Rendering/Load dataset/Clear current dataset", false, 90)]
         private static void ClearImportedVolumeSTCubeVolumes()
         {
             VolumeControllerObject controller = VolumeSTCubeOriginalSceneAdapter.EnsureController();
             VolumeSTCubeOriginalSceneAdapter.ClearExistingVolumes(controller);
+            VolumeSTCubeRawTimeSeries series = controller != null
+                ? controller.GetComponent<VolumeSTCubeRawTimeSeries>()
+                : null;
+            if (series != null)
+                UnityEngine.Object.DestroyImmediate(series);
 
             GameObject oneClickRunner = GameObject.Find("VolumeSTCube_OneClickTestRunner");
             if (oneClickRunner != null)

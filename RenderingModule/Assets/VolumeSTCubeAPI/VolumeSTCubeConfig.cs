@@ -11,6 +11,24 @@ namespace UnityVolumeRendering
         PointPreview
     }
 
+    public enum VolumeSTCubeTimeAxis
+    {
+        Z,
+        Y
+    }
+
+    /// <summary>How the dimensions in a RAW collection are interpreted.</summary>
+    public enum VolumeSTCubeDataLayout
+    {
+        /// <summary>Inspect filenames and matching INI metadata at load time.</summary>
+        Auto,
+        /// <summary>X and Y are spatial; texture Z contains consecutive time samples.</summary>
+        XYTime,
+        /// <summary>Each RAW file is one XYZ volume; file order is the time dimension.</summary>
+        XYZTimeSeries
+    }
+
+    /// <summary>Rendering, layout, interaction, and timeline options for one view.</summary>
     [Serializable]
     public class VolumeSTCubeConfig
     {
@@ -19,6 +37,16 @@ namespace UnityVolumeRendering
         public VolumeSTCubeRenderMode renderMode = VolumeSTCubeRenderMode.Volume;
         public bool showBoundingBox = true;
         public bool showTimeAxis = true;
+        public VolumeSTCubeTimeAxis timeAxis = VolumeSTCubeTimeAxis.Z;
+        /// <summary>
+        /// Keep Auto for normal use. Set an explicit value only when filenames do not
+        /// contain enough information to distinguish XY+T from XYZ+T.
+        /// </summary>
+        public VolumeSTCubeDataLayout dataLayout = VolumeSTCubeDataLayout.Auto;
+        public bool showTimeline = true;
+        public bool timelineAutoPlay = false;
+        public float timelinePlaybackSeconds = 10.0f;
+        public float timelineWindow = 0.05f;
         public bool enableInteraction = true;
         public bool autoGroupUnderVolumeController = true;
         public Vector3 position = Vector3.zero;
@@ -44,6 +72,12 @@ namespace UnityVolumeRendering
                 renderMode = VolumeSTCubeRenderMode.Volume,
                 showBoundingBox = true,
                 showTimeAxis = true,
+                timeAxis = VolumeSTCubeTimeAxis.Z,
+                dataLayout = VolumeSTCubeDataLayout.Auto,
+                showTimeline = true,
+                timelineAutoPlay = false,
+                timelinePlaybackSeconds = 10.0f,
+                timelineWindow = 0.05f,
                 enableInteraction = true,
                 autoGroupUnderVolumeController = true,
                 position = Vector3.zero,
@@ -57,6 +91,11 @@ namespace UnityVolumeRendering
                 pointGridDimT = 32,
                 pointSplatRadius = 2
             };
+        }
+
+        internal VolumeSTCubeConfig CopyForLoad()
+        {
+            return (VolumeSTCubeConfig)MemberwiseClone();
         }
     }
 }

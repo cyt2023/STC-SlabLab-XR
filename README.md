@@ -1,394 +1,224 @@
 # VolumeSTCube Unity API Integration
 
-[中文说明](README.zh-CN.md)
+English | [中文](README.zh-CN.md)
 
-Data source: [Google Drive data folder](https://drive.google.com/drive/folders/1YM0BodLTbHRy8Y4qby6m92QR1LFT0hOO?usp=sharing)
+This repository adds a low-coupling API integration layer to the original [VolumeSTCube](https://github.com/Kapo-Huang/VolumeSTCube) Unity project while preserving its importer, volume renderer, shaders, materials, and controls.
 
-This repository is a Unity-side API integration layer built on top of the original **VolumeSTCube** project. It keeps the original rendering workflow and adds a reusable API so other Unity scripts or local tools can create spatio-temporal volume visualizations programmatically.
+It supports two data layouts through one loading workflow:
 
-Original VolumeSTCube project: <https://github.com/Kapo-Huang/VolumeSTCube>
+- `XY + time`: X/Y are geographic space and RAW Z stores time slices.
+- `XYZ + time`: each RAW file is a complete 3D volume and file order is time.
 
-Paper: <https://ieeexplore.ieee.org/document/10858751>
+The default `Auto` mode distinguishes them from filenames and matching INI metadata.
 
-## Input Data Requirements
+## Highlights
 
-This project is built for spatio-temporal volume data over China. The original preprocessing pipeline expects point samples with geographic coordinates and a measured variable:
+- Reuses the original STC renderer and interaction controls.
+- Automatically detects `XY+T` and `XYZ+T` collections.
+- Uses one timeline: Z-slice selection for XY+T and file switching for XYZ+T.
+- Keeps XYZ+T responsive with background loading, scrub debounce, and bounded prefetch.
+- Exposes C#, JSON, and FastAPI JSON Spec interfaces.
+- Returns actionable loading errors and manages view lifetime by `viewId`.
+- Leaves original STC rendering internals unchanged behind the integration layer.
 
-```csv
-lng,lat,val
-116.40,39.90,82
-121.47,31.23,64
-```
+## Requirements
 
-Required fields:
+- Unity `2022.3 LTS` (`2022.3.62f3` is the current project version).
+- Windows is the primary tested platform.
+- Python 3.9 or newer is recommended for preprocessing and the server example.
 
-- `lng` / `longitude` / `x`: longitude.
-- `lat` / `latitude` / `y`: latitude.
-- `val` / `value` / `z` / `variable`: the measured value, such as AQI, concentration, content, or temperature.
-- Optional `t` / `time` / `time_index`: time. In the original Python workflow, time is usually represented by one CSV per timestamp, such as `LOC_AQI_0.csv`, `LOC_AQI_1.csv`, and so on.
-
-The measured value is not treated as a spatial Z coordinate. The final volume uses:
-
-```text
-X axis = longitude direction
-Y axis = latitude direction
-Z axis = time direction
-voxel value = processed variable/content value
-```
-
-The example data workflow starts from `locations.json` and `timeseriesdata.json`. `0_exampleDataMerge.py` joins station locations and time-series values into timestamped CSV files under `DataTransformationModule/exampleData/data_merged/`.
-
-## Data Processing Workflow
-
-The high-quality preprocessing path is:
+Open this directory from Unity Hub:
 
 ```text
-CSV point samples
--> EPSG:4326 longitude/latitude to EPSG:3857 projected coordinates
--> kriging interpolation over the China bounding box
--> expansion from 175 x 175 to 350 x 350
--> China boundary clipping with chinaChange.json
--> time-slice stacking into a 3D volume
--> 3D spatial/temporal smoothing
--> uint8 normalization
--> Unity .raw/.raw.ini export
--> Unity raw importer and volume renderer
+RenderingModule/
 ```
 
-Key scripts:
-
-- `DataTransformationModule/exampleData/0_exampleDataMerge.py`: merges station metadata and time-series values into per-timestamp CSV files.
-- `DataTransformationModule/1_KrigingInterpolation.py`: projects `lng/lat`, creates the China grid, runs kriging, clips outside-China cells, and writes interpolated JSON volumes.
-- `DataTransformationModule/2_Smooth.py`: smooths the 3D volume, clips the China frame again, maps values to `uint8`, and exports `.raw/.ini` files for Unity.
-
-Unity also has a quick CSV preview path:
+Main scene:
 
 ```text
-Volume Rendering > Load dataset > Import CSV dataset
+RenderingModule/Assets/Scenes/mainScene.unity
 ```
 
-This reads a CSV with `x,y,z` or `lng,lat,val`, generates `.raw/.ini` inside Unity, and renders it immediately. It is intentionally labeled as a preview in the editor because it does not reproduce the paper/demo result. To keep the original VolumeSTCube steps, use:
+## Repository layout
 
 ```text
-Volume Rendering > Load dataset > Run original Python preprocessing and import raw stack
+VolumeSTCube-Unity-API-Integration/
+├── DataTransformationModule/       # Original XY+T Python preprocessing
+├── OneDrive_1_4-30-2026/           # Local Hong Kong XYZ+T test data, when present
+├── RenderingModule/                # Unity project
+│   └── Assets/VolumeSTCubeAPI/      # API and integration layer
+├── server_example/                 # FastAPI JSON Spec example
+├── docs/                           # API, test, and structure documentation
+├── README.md
+└── README.zh-CN.md
 ```
 
-That entry runs the original merge, kriging, China clipping, temporal/spatial smoothing, raw export, and then imports the generated `UnityRawData` stack into `VolumeController` so the China map plane, time/height axis, and original scene controls line up.
+## Data layouts
 
-To reproduce the original paper/demo scene effect with already processed raw data, open `RenderingModule/Assets/Scenes/mainScene.unity` and use:
+### XY + time
 
 ```text
-Volume Rendering > Load dataset > Import raw stack with VolumeSTCube scene preset
-Volume Rendering > Load dataset > Import single raw with VolumeSTCube scene preset
+X/Y = geographic space
+RAW texture Z = time samples
+voxel = observed variable
 ```
 
-For a stack, select the folder that contains the processed `.raw` files and their matching `.raw.ini` files. For a single file, select the `.raw` file itself. Both entries automate the original VolumeSTCube README workflow: import the raw data, put the resulting `VolumeRenderedObject` layers directly under `VolumeController`, refresh the original controller layout, and apply the scene-style volume opacity.
+`DataTransformationModule/UnityRawData` uses this layout. The current sample consists of eight `128 x 128 x 16` chunks, for 128 time samples in total.
 
-For a fast end-to-end smoke test of the original Python path, use:
+The timeline selects Z time slices while the spatial footprint remains aligned with the map.
+
+### XYZ + time
 
 ```text
-Volume Rendering > Load dataset > Run QUICK original Python preprocessing test and import raw stack
+X/Y/Z = 3D space
+ordered RAW files = time
+voxel = observed variable
 ```
 
-This uses the same merge, kriging, China clipping, smoothing, raw export, and Unity raw import path as the full workflow, but with a smaller test profile:
+The Hong Kong `chlorophyll`, `NO3`, and `salt` folders use this layout. The current datasets contain 30 time files of approximately `400 x 441 x 92` each.
+
+Only the current volume and one adjacent prefetched dataset are retained. The loader does not place all 30 volumes in memory.
+
+### Automatic detection
+
+```csharp
+config.dataLayout = VolumeSTCubeDataLayout.Auto;
+```
+
+Multiple equally shaped 3D RAW files with an explicit numbered time token such as `_time_0_255` are detected as `XYZTimeSeries`. Original `timeWidth` chunk files remain `XYTime`.
+
+Override ambiguous third-party naming explicitly when necessary:
+
+```csharp
+config.dataLayout = VolumeSTCubeDataLayout.XYTime;
+// or
+config.dataLayout = VolumeSTCubeDataLayout.XYZTimeSeries;
+```
+
+## RAW/INI contract
+
+Each RAW file requires a matching `.raw.ini` file:
 
 ```text
-8 layers
-16 timestamps per layer
-64 x 64 kriging grid
-2x expansion to 128 x 128
-spatial smoothing radius 1
-temporal smoothing radius 3
+volume_salt_data_time_0_255.raw
+volume_salt_data_time_0_255.raw.ini
 ```
 
-The full workflow keeps the original settings:
+Example metadata:
 
 ```text
-8 layers
-552 timestamps per layer
-175 x 175 kriging grid
-2x expansion to 350 x 350
-spatial smoothing radius 2
-temporal smoothing radius 24
+dimx:400
+dimy:441
+dimz:92
+skip:0
+format:uint8
+endianness:littleendian
 ```
 
-The full run can take a long time because it writes very large intermediate JSON files under `DataTransformationModule/InterpolateResult/` before exporting raw files. During Unity execution, the editor progress bar now shows the currently running Python script and elapsed time so a long run is not mistaken for a freeze.
+Directory loading reads top-level files only. RAW/INI entries must pair one-to-one and are naturally sorted.
 
-## What This Project Adds
+## Unity workflow
 
-- A new Unity API layer under `RenderingModule/Assets/VolumeSTCubeAPI/`.
-- A single public facade, `VolumeSTCubeAPI`, for creating and managing visualization views.
-- JSON-based visualization creation through `VolumeSTCubeAPI.CreateViewFromJson(...)`.
-- Direct point dataset rendering from:
-  - JSON point arrays
-  - C# `List<float>` / array inputs
-  - local CSV files
-- Original Python preprocessing from the Unity menu through `Volume Rendering > Load dataset > Run original Python preprocessing and import raw stack`.
-- Quick original preprocessing test through `Volume Rendering > Load dataset > Run QUICK original Python preprocessing test and import raw stack`.
-- Raw-directory import through `VolumeSTCubeAPI.CreateViewFromRawDirectory(...)`, which loads a processed `.raw/.ini` stack into the original scene preset.
-- Quick CSV-to-raw preview through `VolumeSTCubeAPI.CreateViewFromCsvRaw(...)` and the Unity menu `Volume Rendering > Load dataset > Import CSV dataset`.
-- Raw `.raw/.ini` loading through the original VolumeSTCube importer and renderer.
-- Raw scene imports through `Volume Rendering > Load dataset > Import raw stack with VolumeSTCube scene preset` and `Import single raw with VolumeSTCube scene preset`, which automate the original paper/demo `VolumeController` layout.
-- A Unity Editor one-click smoke test under `Volume Rendering > Test > One-click API Smoke Test`.
-- A small FastAPI example server that returns visualization JSON specs.
-
-The original Unity renderer, scenes, shaders, materials, menu functions, and raw loading workflow are preserved.
-
-## Unity Project Folder
-
-Open this folder in Unity Hub:
+Open `mainScene.unity`, then use:
 
 ```text
-RenderingModule
+Volume Rendering > Load dataset > Load RAW folder (auto XY+T or XYZ+T)
 ```
 
-Use Unity `2022.3 LTS` on Windows. If Unity asks to upgrade the project version, use an installed Unity `2022.3` version and let Unity refresh packages.
+- Select `DataTransformationModule/UnityRawData` for the original XY+T data.
+- Select a Hong Kong variable folder such as `OneDrive_1_4-30-2026/chlorophyll` for XYZ+T.
 
-## Unified Interface
-
-The wrapper API lives in:
+The other supported entries are:
 
 ```text
-RenderingModule/Assets/VolumeSTCubeAPI/
+Volume Rendering > Load dataset > Preprocess CSV and load as XY+T
+Volume Rendering > Load dataset > Clear current dataset
 ```
 
-The main entry point is:
+After loading, enter Play Mode and use the bottom timeline. XYZ+T prepares the first texture, then prefetches an adjacent frame. Playback waits for an unavailable frame instead of blocking the Unity main thread. Scrubbing applies the final selection after roughly 0.12 seconds of inactivity.
+
+## C# API
+
+External scripts should depend on `UnityVolumeRendering.VolumeSTCubeAPI` only. Importers, runtime loaders, frame loaders, caches, and scene adapters are implementation details.
+
+### Recommended loading call
 
 ```csharp
 using UnityVolumeRendering;
 
-VolumeSTCubeView view = VolumeSTCubeAPI.CreateViewFromJson(json);
-```
+VolumeSTCubeConfig config =
+    VolumeSTCubeConfig.Default("hong_kong_chlorophyll");
 
-Other supported entry points use the same internal rendering path:
+config.dataLayout = VolumeSTCubeDataLayout.Auto;
+config.showTimeline = true;
+config.timelineAutoPlay = false;
+config.opacity = 0.8f;
 
-```csharp
-VolumeSTCubeAPI.CreateView(data, config);
-VolumeSTCubeAPI.CreateViewFromCsv(csvPath, config);
-VolumeSTCubeAPI.CreateViewFromCsvRaw(csvPath, config);
-VolumeSTCubeAPI.CreateViewFromRawDirectory(rawDirectory, config);
-VolumeSTCubeAPI.CreateViewFromPoints(xValues, yValues, tValues, variableValues, config);
-VolumeSTCubeAPI.ApplyTimeFilter(viewId, 0.0f, 1.0f);
-VolumeSTCubeAPI.SetVisible(viewId, true);
-VolumeSTCubeAPI.DestroyView(viewId);
-```
-
-For `.raw` input, the API reuses the original importer and renderer:
-
-```text
-DatasetIniReader -> RawDatasetImporter -> VolumeObjectFactory -> VolumeRenderedObject
-```
-
-That means external Unity scripts can call one API instead of manually touching the original VolumeSTCube internals.
-
-## Main Local API Usage
-
-### 1. Render Existing `.raw/.ini` Data
-
-Use this when testing generated VolumeSTCube data. The `.raw` file is the main data file. The `.raw.ini` file is its matching metadata file.
-
-```json
-{
-  "viewType": "VolumeSTCube",
-  "viewId": "raw_volume_view",
-  "datasetName": "raw_dataset",
-  "dataMode": "rawFiles",
-  "rawFiles": ["C:/path/to/volume_salt_data_time_0_255.raw"],
-  "iniFiles": ["C:/path/to/volume_salt_data_time_0_255.raw.ini"],
-  "render": {
-    "mode": "Volume",
-    "opacity": 1.0
-  }
-}
-```
-
-When using the original Unity menu `Volume Rendering > Load dataset > Load raw dataset`, select the `.raw` file, not the `.raw.ini` file. The `.raw.ini` file must stay next to it and have the matching name.
-
-For the original VolumeSTCube visual layout, use `Volume Rendering > Load dataset > Import raw stack with VolumeSTCube scene preset` from `mainScene.unity`. That entry expects a folder of `.raw` files, imports them in filename order, and places them as direct children of `VolumeController` so the map plane, temporal clipper, axis labels, and controller parameters line up like the original project. Use `Import single raw with VolumeSTCube scene preset` when you only want to test one `.raw` file.
-
-If a selected raw folder contains more or fewer than the original eight layer files, the stack importer can repack compatible raw files into eight chunks before loading them. Each `.raw` file must have a matching `.raw.ini`, and all files must share the same `dimx`, `dimy`, format, endianness, and skip settings.
-
-After import, select `VolumeController` to adjust the original scene layout in the Inspector:
-
-```text
-Layer spacing scale
-Layer Y offset
-Map X/Z offset
-Map X/Z scale
-```
-
-Click `Apply layout to imported volumes` after changing these values. This is useful when tuning the vertical spacing between time layers or aligning the volume stack with the China map plane.
-
-### 2. Render From CSV
-
-CSV example:
-
-```csv
-longitude,latitude,time_index,temperature
-1.0,2.0,0.1,20.5
-1.5,2.2,0.2,25.0
-```
-
-Unity C#:
-
-```csharp
-using UnityVolumeRendering;
-
-VolumeSTCubeView view = VolumeSTCubeAPI.CreateViewFromCsv(
-    "C:/path/to/data.csv",
-    "longitude",
-    "latitude",
-    "time_index",
-    "temperature",
-    VolumeSTCubeConfig.Default("csv_point_dataset_view")
-);
-```
-
-### 3. Render From JSON
-
-```json
-{
-  "viewType": "VolumeSTCube",
-  "viewId": "csv_volume_view",
-  "datasetName": "csv_point_data",
-  "dataMode": "pointData",
-  "csvFile": "C:/path/to/data.csv",
-  "csvColumns": {
-    "x": "longitude",
-    "y": "latitude",
-    "t": "time_index",
-    "variable": "temperature"
-  },
-  "render": {
-    "mode": "Volume",
-    "opacity": 1.0
-  },
-  "pointGrid": {
-    "dimX": 64,
-    "dimY": 64,
-    "dimT": 32,
-    "splatRadius": 2
-  }
-}
-```
-
-Unity C#:
-
-```csharp
-VolumeSTCubeView view = VolumeSTCubeAPI.CreateViewFromJson(json);
-```
-
-### 4. Render From Point Lists
-
-```csharp
-VolumeSTCubeView view = VolumeSTCubeAPI.CreateViewFromPoints(
-    xValues,
-    yValues,
-    tValues,
-    variableValues,
-    VolumeSTCubeConfig.Default("point_dataset_view")
-);
-```
-
-### 5. Run The Original Preprocessing From Unity
-
-Use this for the same style of result as the original demo: China map, height/time axis, kriging interpolation, China boundary clipping, 3D smoothing, and raw stack layout.
-
-Unity menu:
-
-```text
-Volume Rendering > Load dataset > Run original Python preprocessing and import raw stack
-```
-
-Select `DataTransformationModule`. The Python environment must have the original script dependencies installed, such as `geopandas`, `pykrige`, `pyproj`, `pandas`, `numpy`, and `tqdm`.
-
-From C#, if the raw files have already been generated:
-
-```csharp
 VolumeSTCubeView view = VolumeSTCubeAPI.CreateViewFromRawDirectory(
-    "C:/path/to/DataTransformationModule/UnityRawData",
-    VolumeSTCubeConfig.Default("original_raw_stack")
-);
+    @"D:\data\chlorophyll",
+    config);
 ```
 
-### 6. Quick CSV Preview In Unity
-
-Use this only when the input CSV contains point samples and you want an immediate preview. It does not run the original kriging, China clipping, and smoothing pipeline.
-
-Default CSV headers:
-
-```csv
-x,y,z
-116.40,39.90,82
-121.47,31.23,64
-```
-
-Supported aliases include `lng/lat/val` and `longitude/latitude/value`.
-
-Unity menu:
-
-```text
-Volume Rendering > Load dataset > Import CSV dataset
-```
-
-Unity C#:
+For a user-facing error message:
 
 ```csharp
-VolumeSTCubeView view = VolumeSTCubeAPI.CreateViewFromCsvRaw(
-    "C:/path/to/data.csv",
-    VolumeSTCubeConfig.Default("csv_raw_view")
-);
+bool loaded = VolumeSTCubeAPI.TryCreateViewFromRawDirectory(
+    @"D:\data\chlorophyll",
+    config,
+    out VolumeSTCubeView view,
+    out string error);
+
+if (!loaded)
+    statusText.text = error;
 ```
 
-JSON API:
+The API copies `VolumeSTCubeData` collections and `VolumeSTCubeConfig` at the call boundary. Internal ID normalization, layout detection, and timeline updates do not mutate caller-owned request objects.
+
+### View control and lifetime
+
+```csharp
+VolumeSTCubeAPI.ApplyTimeFilter("hong_kong_chlorophyll", 0.3f, 0.4f);
+VolumeSTCubeAPI.SetVisible("hong_kong_chlorophyll", false);
+
+VolumeSTCubeView view = VolumeSTCubeAPI.GetView("hong_kong_chlorophyll");
+view?.ApplyOpacity(0.65f);
+
+VolumeSTCubeAPI.DestroyView("hong_kong_chlorophyll");
+VolumeSTCubeAPI.ClearAll();
+```
+
+`viewId` is the registry key. Creating a view with the same ID replaces the registered view.
+
+## JSON API
+
+```csharp
+VolumeSTCubeView view = VolumeSTCubeAPI.CreateViewFromJson(json);
+```
+
+Example RAW series:
 
 ```json
 {
   "viewType": "VolumeSTCube",
-  "viewId": "csv_raw_view",
-  "datasetName": "csv_raw_dataset",
-  "dataMode": "csvRaw",
-  "csvFile": "C:/path/to/data.csv",
-  "csvColumns": {
-    "x": "longitude",
-    "y": "latitude",
-    "variable": "value"
+  "viewId": "hong_kong_salt",
+  "datasetName": "salt",
+  "dataMode": "rawFiles",
+  "rawFiles": ["D:/data/salt/time_0.raw", "D:/data/salt/time_1.raw"],
+  "iniFiles": ["D:/data/salt/time_0.raw.ini", "D:/data/salt/time_1.raw.ini"],
+  "render": {
+    "mode": "Volume",
+    "dataLayout": "Auto",
+    "showTimeline": true,
+    "timelineAutoPlay": false,
+    "timelinePlaybackSeconds": 10.0,
+    "opacity": 0.8
   }
 }
 ```
 
-## Unity Smoke Test
+Valid `dataLayout` strings are `Auto`, `XYTime`, and `XYZTimeSeries`.
 
-Fast path:
-
-1. Open `RenderingModule` as the Unity project.
-2. Use `Volume Rendering > Test > One-click API Smoke Test`.
-3. Confirm a `VolumeSTCubeView_one_click_point_test` object and `VolumeRenderedObject` appear in the scene.
-4. Use `Volume Rendering > Test > Clear One-click Smoke Test` to remove the generated smoke-test objects.
-
-This one-click test uses built-in inline point data in `RenderingModule/Assets/Editor/VolumeSTCubeOneClickTest.cs`. It does not require external `.raw` files, so it is the fastest way to prove the unified JSON API works.
-
-Raw-data test:
-
-1. Open `RenderingModule` as the Unity project.
-2. Use `Volume Rendering > Load dataset > Load raw dataset`.
-3. Select a generated `.raw` file, for example `volume_salt_data_time_0_255.raw`.
-4. Keep the matching `.raw.ini` file in the same folder, for example `volume_salt_data_time_0_255.raw.ini`.
-5. Confirm a `VolumeRenderedObject` appears and the volume is visible in Scene view.
-
-Manual path:
-
-1. Create an empty GameObject.
-2. Add `VolumeSTCubeJsonRunner`.
-3. Paste a JSON spec into `jsonSpec`, or provide CSV/raw file paths.
-4. Use the component context menu:
-   - `Render JSON Spec`
-   - or `Build JSON From Paths And Render`
-5. Confirm a `VolumeSTCubeView_<viewId>` object and `VolumeRenderedObject` appear in the scene.
-
-## FastAPI Example
-
-The example server only returns JSON specs. Rendering still happens in Unity.
+## FastAPI example
 
 ```bash
 cd server_example
@@ -396,28 +226,103 @@ pip install -r requirements.txt
 uvicorn main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-Unity can request the server through `VolumeSTCubeServerClient`.
+Endpoints:
 
-## Original Manual Workflow
+- `GET /api/volumestcube/example`
+- `POST /api/volumestcube/spec`
+- `GET /docs` for generated OpenAPI documentation
 
-The original VolumeSTCube workflow is still available:
+Unity client:
 
-1. Open `RenderingModule` in Unity.
-2. Use `Volume Rendering > Load dataset > Load raw dataset`.
-3. Select the generated `.raw` file. The matching `.raw.ini` file is read as metadata.
-4. Render and interact with the original VolumeSTCube scene.
+```csharp
+VolumeSTCubeServerClient client = GetComponent<VolumeSTCubeServerClient>();
+client.ViewLoaded += view => Debug.Log($"Loaded {view.viewId}");
+client.RequestFailed += error => statusText.text = error;
+client.LoadExampleFromServer();
+```
 
-## Current Limitations
+The server prepares JSON specs; rendering remains inside Unity.
 
-- Unity rendering is preserved and still happens locally.
-- CSV/point-data preview input is converted to a runtime `VolumeDataset` using simple grid binning/splatting.
-- For the paper/demo effect, use the original Python preprocessing menu or import the generated `UnityRawData` raw stack.
-- Server integration currently sends visualization specs; it does not render images or videos.
+## Architecture
+
+```text
+External C# / JSON / FastAPI
+             |
+      VolumeSTCubeAPI
+        /           \
+directory source   view registry
+        |
+    runtime loader
+      /         \
+RAW factory     XYZ time-series state/cache
+                       |
+                time-frame loader
+                       |
+          scene adapter + original STC renderer
+```
+
+- Layout detection decides dimension semantics only.
+- The RAW factory owns RAW/INI import and original STC object creation.
+- The time-series component owns indices, async work, and bounded cache policy.
+- The frame loader replaces one visible volume and restores render state.
+- The scene adapter owns map, camera, controller, and UI layout integration.
+- The registry owns view lookup and lifetime bookkeeping.
+
+## Original XY+T preprocessing
+
+`DataTransformationModule` retains the original path:
+
+```text
+point CSV
+-> coordinate projection
+-> kriging interpolation
+-> China boundary clipping
+-> spatial/temporal smoothing
+-> uint8 normalization
+-> RAW/INI export
+-> Unity XY+T rendering
+```
+
+Main scripts:
+
+- `exampleData/0_exampleDataMerge.py`
+- `1_KrigingInterpolation.py`
+- `2_Smooth.py`
+
+Common Python dependencies include `geopandas`, `pykrige`, `pyproj`, `pandas`, `numpy`, and `tqdm`.
+
+## Validation
+
+The integration is checked with:
+
+- Unity runtime C# compilation.
+- Unity Editor C# compilation.
+- FastAPI/Pydantic schema and spec generation.
+- Original eight-file collection detection as XY+T.
+- Hong Kong 30-file collection detection as XYZ+T.
+
+Recommended manual check:
+
+1. Exit Play Mode.
+2. Open `mainScene.unity`.
+3. Load a directory through the unified menu.
+4. Confirm the Console has no red exceptions.
+5. Enter Play Mode and inspect the map, controls, and timeline.
+6. Repeat for one XY+T and one XYZ+T directory.
+
+## Known limitations
+
+- RAW/INI commonly omit geographic bounds and CRS metadata. Without those values, a third-party dataset cannot be guaranteed to align pixel-perfectly with the basemap.
+- The first XYZ+T texture still requires preparation time. Bounded caching targets responsive interaction without keeping every volume resident.
+- FastAPI does not render images or video.
+- `CreateViewFromCsvRaw` is a quick Unity grid preview, not the original Python kriging, clipping, and smoothing pipeline.
 
 ## Documentation
 
-- `docs/PROJECT_STRUCTURE_SUMMARY.md`
-- `docs/API_USAGE.md`
-- `docs/API_LIMITATIONS.md`
-- `docs/TEST_PLAN.md`
-- `docs/PROJECT_LOG.md`
+- [External API](docs/API_USAGE.md)
+- [API limitations](docs/API_LIMITATIONS.md)
+- [Test plan](docs/TEST_PLAN.md)
+- [Project structure](docs/PROJECT_STRUCTURE_SUMMARY.md)
+- [FastAPI example](server_example/README.md)
+
+Original data link: [Google Drive](https://drive.google.com/drive/folders/1YM0BodLTbHRy8Y4qby6m92QR1LFT0hOO?usp=sharing)

@@ -5,6 +5,10 @@ using UnityEngine;
 
 namespace UnityVolumeRendering
 {
+    /// <summary>
+    /// Input model accepted by VolumeSTCubeAPI. Populate exactly one source kind:
+    /// RAW/INI paths, a CSV path, or parallel x/y/t/value arrays.
+    /// </summary>
     [Serializable]
     public class VolumeSTCubeData
     {
@@ -15,7 +19,9 @@ namespace UnityVolumeRendering
         public string csvTColumn = "t";
         public string csvVariableColumn = "variable";
         public bool preprocessCsvToRaw = false;
+        /// <summary>Ordered RAW files. Order is significant for both supported layouts.</summary>
         public List<string> rawFilePaths = new List<string>();
+        /// <summary>INI path at index i describes RAW path at index i.</summary>
         public List<string> iniFilePaths = new List<string>();
 
         public List<float> x = new List<float>();
@@ -100,6 +106,22 @@ namespace UnityVolumeRendering
         public bool HasCsvFile()
         {
             return !string.IsNullOrEmpty(csvFilePath);
+        }
+
+        internal VolumeSTCubeData CopyForLoad()
+        {
+            VolumeSTCubeData copy = (VolumeSTCubeData)MemberwiseClone();
+            copy.rawFilePaths = rawFilePaths != null
+                ? new List<string>(rawFilePaths)
+                : new List<string>();
+            copy.iniFilePaths = iniFilePaths != null
+                ? new List<string>(iniFilePaths)
+                : new List<string>();
+            copy.x = x != null ? new List<float>(x) : new List<float>();
+            copy.y = y != null ? new List<float>(y) : new List<float>();
+            copy.t = t != null ? new List<float>(t) : new List<float>();
+            copy.variable = variable != null ? new List<float>(variable) : new List<float>();
+            return copy;
         }
 
         private static bool IsFinite(float value)
