@@ -1,4 +1,4 @@
-# VolumeSTCube Unity API Integration
+# STC SlabLab XR
 
 [English](README.md) | 中文
 

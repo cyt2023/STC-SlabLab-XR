@@ -17,11 +17,11 @@ public class MapMouseTrigger : MonoBehaviour
 
     private AxisContainer axisContainer;
 
-    // ĞÂÔö¿ÕĞÄÔ²
-    public GameObject hollowCirclePrefab; // ¿ÕĞÄÔ²Ô¤ÖÆÌå
-    private GameObject hollowCircleInstance; // ¿ÕĞÄÔ²ÊµÀı
+    // æ–°å¢ç©ºå¿ƒåœ†
+    public GameObject hollowCirclePrefab; // ç©ºå¿ƒåœ†é¢„åˆ¶ä½“
+    private GameObject hollowCircleInstance; // ç©ºå¿ƒåœ†å®ä¾‹
     private LineRenderer hollowCircleLineRenderer;
-    private int circleSegments = 500; // Ô²µÄ·Ö¶ÎÊı
+    private int circleSegments = 500; // åœ†çš„åˆ†æ®µæ•°
 
     public void changeHighlightState()
     {
@@ -40,27 +40,32 @@ public class MapMouseTrigger : MonoBehaviour
     // Start is called before the first frame update
     void Start()
     {
+#if UNITY_ANDROID && !UNITY_EDITOR
+        // Mouse and screen-space pointer input are not used by the Quest runtime.
+        enabled = false;
+        return;
+#endif
         axisContainer = FindObjectOfType<AxisContainer>();
         volumeControllerObj = FindObjectOfType<VolumeControllerObject>();
 
-        // ÊµÀı»¯¿ÕĞÄÔ²
+        // å®ä¾‹åŒ–ç©ºå¿ƒåœ†
         if (hollowCirclePrefab != null)
         {
-            hollowCircleInstance = Instantiate(hollowCirclePrefab, Vector3.zero, Quaternion.identity, transform);  //transform ×÷Îª¸¸¶ÔÏó£¬Ê¹¿ÕĞÄÔ²ÓëµØÍ¼Í¼²ãÒ»ÆğÒÆ¶¯ºÍĞı×ª
+            hollowCircleInstance = Instantiate(hollowCirclePrefab, Vector3.zero, Quaternion.identity, transform);  //transform ä½œä¸ºçˆ¶å¯¹è±¡ï¼Œä½¿ç©ºå¿ƒåœ†ä¸åœ°å›¾å›¾å±‚ä¸€èµ·ç§»åŠ¨å’Œæ—‹è½¬
             hollowCircleLineRenderer = hollowCircleInstance.GetComponent<LineRenderer>();
             if (hollowCircleLineRenderer != null)
             {
-                // ÉèÖÃÑÕÉ«ÎªºÚÉ«              
+                // è®¾ç½®é¢œè‰²ä¸ºé»‘è‰²              
                 hollowCircleLineRenderer.startColor = Color.black;
                 hollowCircleLineRenderer.endColor = Color.black;
 
 
-                // ÉèÖÃÏßÌõ¿í¶È¼õĞ¡
+                // è®¾ç½®çº¿æ¡å®½åº¦å‡å°
                 hollowCircleLineRenderer.startWidth = 0.02f;
                 hollowCircleLineRenderer.endWidth = 0.02f;
             }
 
-            hollowCircleInstance.SetActive(false); // ³õÊ¼Ê±Òş²Ø
+            hollowCircleInstance.SetActive(false); // åˆå§‹æ—¶éšè—
         }
     }
 
@@ -71,7 +76,7 @@ public class MapMouseTrigger : MonoBehaviour
 
         if (isSetHighlightPosition)
         {
-            //  °´ÏÂSpace¼üÍË³öÉèÖÃ¸ßÁÁÎ»ÖÃ
+            //  æŒ‰ä¸‹Spaceé”®é€€å‡ºè®¾ç½®é«˜äº®ä½ç½®
             if(Input.GetKeyDown(KeyCode.Space))
             {
                 setIsSetHighlightPosition(!isSetHighlightPosition);   
@@ -86,9 +91,9 @@ public class MapMouseTrigger : MonoBehaviour
                     float positionY = (hitPoint.z + 5) / 10;
 
                     volumeControllerObj.SetHighlightPosition(new Vector2(positionX, positionY));
-                    axisContainer.setPosition(new Vector2(hitPoint.x, hitPoint.z));  //Êó±ê×ø±ê
+                    axisContainer.setPosition(new Vector2(hitPoint.x, hitPoint.z));  //é¼ æ ‡åæ ‡
 
-                    // ¸üĞÂ¿ÕĞÄÔ²µÄÎ»ÖÃºÍËõ·Å
+                    // æ›´æ–°ç©ºå¿ƒåœ†çš„ä½ç½®å’Œç¼©æ”¾
                     if (hollowCircleInstance != null)
                     {
                         hollowCircleInstance.SetActive(true);
@@ -101,7 +106,7 @@ public class MapMouseTrigger : MonoBehaviour
             }
             else
             {
-                // Èç¹ûÉäÏßÎ´»÷ÖĞ¿Éµã»÷Í¼²ã£¬Òş²Ø¿ÕĞÄÔ²
+                // å¦‚æœå°„çº¿æœªå‡»ä¸­å¯ç‚¹å‡»å›¾å±‚ï¼Œéšè—ç©ºå¿ƒåœ†
                 if (hollowCircleInstance != null)
                 {
                     hollowCircleInstance.SetActive(false);
@@ -109,14 +114,14 @@ public class MapMouseTrigger : MonoBehaviour
             }
 
 
-            //  ¹öÂÖµ÷Õû¸ßÁÁ°ë¾¶
+            //  æ»šè½®è°ƒæ•´é«˜äº®åŠå¾„
             float radius = Mathf.Clamp(volumeControllerObj.GetHighlightRadius() + Input.mouseScrollDelta.y * 0.015f, 0.0f, 0.707f);
             volumeControllerObj.SetHighlightRadius(radius);
             float axisScaleX = Mathf.Clamp((radius + 0.05f) * 2 * 10, 2.0f, 10.0f);
             float axisScaleZ = Mathf.Clamp((radius + 0.05f) * 2 * 10, 2.0f, 10.0f);
             axisContainer.setScale(new Vector3(axisScaleX, -1, axisScaleZ));
 
-            // ¸üĞÂ¿ÕĞÄÔ²µÄËõ·Å
+            // æ›´æ–°ç©ºå¿ƒåœ†çš„ç¼©æ”¾
             if (hollowCircleInstance != null && hollowCircleLineRenderer != null)
             {
                 if(radius >= 0.69)
@@ -131,7 +136,7 @@ public class MapMouseTrigger : MonoBehaviour
         }
         else
         {
-            // µ±²»ÔÚÉèÖÃ¸ßÁÁÎ»ÖÃÊ±£¬Òş²Ø¿ÕĞÄÔ²
+            // å½“ä¸åœ¨è®¾ç½®é«˜äº®ä½ç½®æ—¶ï¼Œéšè—ç©ºå¿ƒåœ†
             if (hollowCircleInstance != null)
             {
                 print(transform.position.y);
@@ -143,13 +148,13 @@ public class MapMouseTrigger : MonoBehaviour
 
     }
 
-    //»­Ô²
+    //ç”»åœ†
     void UpdateHollowCircle(Vector3 center, float radius)
     {
         if (hollowCircleLineRenderer == null)
             return;
 
-        // ¼ÆËãÔ²µÄ¶¥µã
+        // è®¡ç®—åœ†çš„é¡¶ç‚¹
         Vector3[] points = new Vector3[circleSegments + 1];
         float angle = 0f;
         float step = 360f / circleSegments;
@@ -163,7 +168,7 @@ public class MapMouseTrigger : MonoBehaviour
             angle += step;
         }
 
-        // ÉèÖÃ LineRenderer µÄÎ»ÖÃ
+        // è®¾ç½® LineRenderer çš„ä½ç½®
         hollowCircleLineRenderer.positionCount = points.Length;
         hollowCircleLineRenderer.SetPositions(points);
     }

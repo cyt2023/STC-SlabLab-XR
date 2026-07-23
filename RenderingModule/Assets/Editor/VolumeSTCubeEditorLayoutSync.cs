@@ -31,7 +31,7 @@ namespace UnityVolumeRendering
 
         private static void Apply()
         {
-            if (EditorApplication.isPlayingOrWillChangePlaymode)
+            if (Application.isPlaying || EditorApplication.isPlaying || EditorApplication.isPlayingOrWillChangePlaymode)
                 return;
 
             bool changed = VolumeSTCubeSceneIntegration.ApplyToolbarLayout();

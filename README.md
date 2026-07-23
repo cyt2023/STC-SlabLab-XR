@@ -1,8 +1,10 @@
-# VolumeSTCube Unity API Integration
+# STC SlabLab XR
 
 English | [中文](README.zh-CN.md)
 
-This repository adds a low-coupling API integration layer to the original [VolumeSTCube](https://github.com/Kapo-Huang/VolumeSTCube) Unity project while preserving its importer, volume renderer, shaders, materials, and controls.
+STC SlabLab XR is an interactive Unity and Meta Quest workbench for exploring continuous `XYZ + time` scientific fields, grounding an XY depth slab, and sending the selected data to MatPlotAgent for natural-language 2D analysis.
+
+It builds on the original [VolumeSTCube](https://github.com/Kapo-Huang/VolumeSTCube) Unity project while preserving its importer, volume renderer, shaders, materials, and controls.
 
 It supports two data layouts through one loading workflow:
 
@@ -42,7 +44,7 @@ RenderingModule/Assets/Scenes/mainScene.unity
 ## Repository layout
 
 ```text
-VolumeSTCube-Unity-API-Integration/
+STC-SlabLab-XR/
 ├── DataTransformationModule/       # Original XY+T Python preprocessing
 ├── OneDrive_1_4-30-2026/           # Local Hong Kong XYZ+T test data, when present
 ├── RenderingModule/                # Unity project

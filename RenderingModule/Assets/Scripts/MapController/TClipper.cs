@@ -31,6 +31,11 @@ public class TClipper : MonoBehaviour
     // Start is called before the first frame update
     void Start()
     {
+#if UNITY_ANDROID && !UNITY_EDITOR
+        // The Quest workbench replaces the legacy desktop time clipper.
+        enabled = false;
+        return;
+#endif
         volumeControllerObj = GameObject.FindObjectOfType<VolumeControllerObject>();
         map = GameObject.FindObjectOfType<Map>();
         upperPlane = GameObject.FindObjectOfType<UpperPlane>();
@@ -69,20 +74,20 @@ public class TClipper : MonoBehaviour
 
     public void updateTClipper()
     {
-        //  ¸ù¾İµØÍ¼ºÍUpperCliperµÄÎ»ÖÃ¸üĞÂvolumeController
+        //  æ ¹æ®åœ°å›¾å’ŒUpperCliperçš„ä½ç½®æ›´æ–°volumeController
         mapPositionY = map.transform.position.y;
         upperPlanePositionY = upperPlane.transform.position.y;
 
         float mapPositionYNormalized = (mapPositionY - volumeControllerObj.GetBottomY()) / volumeControllerObj.GetHeight();
         float upperPlanePositionYNormalized = (upperPlanePositionY - volumeControllerObj.GetBottomY()) / volumeControllerObj.GetHeight();
 
-        ////  ¸üĞÂTimeRangeSlider
+        ////  æ›´æ–°TimeRangeSlider
         controlPanel.updateTimeRangeSlide((mapPositionYNormalized + upperPlanePositionYNormalized) / 2);
 
         Vector2 clipWindow = new Vector2(mapPositionYNormalized, upperPlanePositionYNormalized); 
         volumeControllerObj.SetClipedHeight(clipWindow);
 
-        //  ¸ù¾İµØÍ¼ºÍUpperCliperµÄÎ»ÖÃ¸üĞÂTextÎ»ÖÃºÍÄÚÈİ
+        //  æ ¹æ®åœ°å›¾å’ŒUpperCliperçš„ä½ç½®æ›´æ–°Textä½ç½®å’Œå†…å®¹
         mapText.transform.position = new Vector3(mapText.transform.position.x, mapPositionY - 1, mapText.transform.position.z);
         upperClipedText.transform.position = new Vector3(upperClipedText.transform.position.x, upperPlanePositionY - 1, upperClipedText.transform.position.z);
         //mapText.text = DateUtil.getDateStrByFloat(mapPositionYNormalized, DateUtil.DefaultStartDate, DateUtil.DefaultEndDate, ((int)(DateUtil.DefaultEndDate - DateUtil.DefaultStartDate).TotalDays) + 1);
@@ -94,7 +99,7 @@ public class TClipper : MonoBehaviour
         timeRangeText.text = DateUtil.getDayRangeByDateTime(mapTextDate, upperClipedTextDate).ToString() + " Days";
         timeRangeText.rectTransform.transform.position = new Vector3(timeRangeText.rectTransform.transform.position.x, (mapPositionY + upperPlanePositionY) / 2 - 1, timeRangeText.rectTransform.transform.position.z);
 
-        //  ±£³ÖÎÄ×ÖÊ¼ÖÕ³¯ÏòÉãÏñ»ú
+        //  ä¿æŒæ–‡å­—å§‹ç»ˆæœå‘æ‘„åƒæœº
         timeRangeText.transform.forward = Camera.main.transform.forward;
         mapText.transform.forward = Camera.main.transform.forward;
         upperClipedText.transform.forward = Camera.main.transform.forward;
@@ -140,7 +145,7 @@ public class TClipper : MonoBehaviour
         updateAnchorList();
     }
 
-    //  ¸ù¾İFloatÆ½ÒÆWindow
+    //  æ ¹æ®Floatå¹³ç§»Window
     public void setClipWindowByFloat(float val)
     {
         float delta_height = volumeControllerObj.GetBottomY() + volumeControllerObj.GetHeight() * val;
