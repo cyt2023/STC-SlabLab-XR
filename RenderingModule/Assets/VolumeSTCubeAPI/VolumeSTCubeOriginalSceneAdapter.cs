@@ -13,6 +13,8 @@ namespace UnityVolumeRendering
         private const float OriginalLayerSpacing = 3.96f;
         private static readonly Dictionary<int, TransferFunction> GeographicLayerTransferFunctions =
             new Dictionary<int, TransferFunction>();
+        private static readonly Dictionary<int, string> GeographicLayerVariables =
+            new Dictionary<int, string>();
 
         public static VolumeControllerObject EnsureController(IList<VolumeRenderedObject> initialVolumes = null)
         {
@@ -514,9 +516,15 @@ namespace UnityVolumeRendering
                 GeographicLayerTransferFunctions[controllerId] = transferFunction;
             }
 
+            bool isSalt =
+                GeographicLayerVariables.TryGetValue(controllerId, out string variableName) &&
+                variableName.IndexOf(
+                    "salt", System.StringComparison.OrdinalIgnoreCase) >= 0;
             ConfigureGeographicLayerTransferFunction(transferFunction, opacity);
+            controller.SetIsosurfaceValue(isSalt ? 1.01f : 0.5f);
             controller.SetTransferFunctionMode(TFRenderMode.TF1D);
             controller.SetTransferFunction(transferFunction);
+            ApplyRaySamplingPreset(controller, isSalt);
 
             if (controller.volumeContainerObjects == null)
                 return;
@@ -526,6 +534,40 @@ namespace UnityVolumeRendering
                 VolumeRenderedObject volume = controller.volumeContainerObjects[i];
                 if (volume != null)
                     volume.transferFunction = transferFunction;
+            }
+        }
+
+        /// <summary>
+        /// Re-applies the shared geographic transfer function after an asynchronous
+        /// variable/time-frame change. Variable-specific display normalization is
+        /// performed when the RAW texture is created.
+        /// </summary>
+        public static void ApplyVariableOpacityPreset(
+            VolumeControllerObject controller,
+            string variableName,
+            float opacity)
+        {
+            if (controller == null)
+                return;
+            GeographicLayerVariables[controller.GetInstanceID()] =
+                variableName ?? string.Empty;
+            ApplyOpacityPreset(controller, opacity);
+            controller.SetLightIntensity(0.15f);
+        }
+
+        private static void ApplyRaySamplingPreset(
+            VolumeControllerObject controller,
+            bool isSalt)
+        {
+            if (controller.meshRenderers == null)
+                return;
+            for (int index = 0; index < controller.meshRenderers.Length; index++)
+            {
+                MeshRenderer renderer = controller.meshRenderers[index];
+                if (renderer == null || renderer.sharedMaterial == null)
+                    continue;
+                renderer.sharedMaterial.SetFloat(
+                    "_JitterFactor", isSalt ? 0.3f : 5.0f);
             }
         }
 

@@ -42,7 +42,7 @@ RenderingModule/Assets/Scenes/mainScene.unity
 ## 项目结构
 
 ```text
-VolumeSTCube-Unity-API-Integration/
+STC-SlabLab-XR/
 ├── DataTransformationModule/       # 原始 XY+T Python 预处理流程
 ├── OneDrive_1_4-30-2026/           # 香港 XYZ+T 测试数据（本地存在时）
 ├── RenderingModule/                # Unity 工程
