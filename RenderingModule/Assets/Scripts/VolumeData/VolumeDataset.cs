@@ -33,6 +33,13 @@ namespace UnityVolumeRendering
         [SerializeField]
         public string datasetName;
 
+        // Optional source-domain window used when creating the display texture.
+        // It changes rendering only; the source data array remains untouched.
+        [NonSerialized]
+        public float normalizationMinimum = float.NaN;
+        [NonSerialized]
+        public float normalizationMaximum = float.NaN;
+
         private float minDataValue = float.MaxValue;
         private float maxDataValue = float.MinValue;
 
@@ -238,9 +245,12 @@ namespace UnityVolumeRendering
             progressHandler.StartStage(0.2f, "Calculating value bounds");
             await Task.Run(() =>
             {
-                minValue = GetMinDataValue();
-                //maxValue = GetMaxDataValue();
-                maxValue = 223;
+                minValue = float.IsNaN(normalizationMinimum)
+                    ? GetMinDataValue()
+                    : normalizationMinimum;
+                maxValue = float.IsNaN(normalizationMaximum)
+                    ? 223.0f
+                    : normalizationMaximum;
                 maxRange = maxValue - minValue;
             });
             progressHandler.EndStage();
@@ -265,7 +275,11 @@ namespace UnityVolumeRendering
                             progressHandler.ReportProgress(i, dimension, "Copying slice data.");
                             for (int j = 0; j < sliceDimension; j++, i++)
                             {
-                                pixelBytes[i] = Mathf.FloatToHalf((float)(data[i] - minValue) / maxRange);
+                                float sourceValue = (float)data[i];
+                                float normalized = sourceValue <= 0.0f && minValue > 0.0f
+                                    ? 0.0f
+                                    : Mathf.Clamp01((sourceValue - minValue) / maxRange);
+                                pixelBytes[i] = Mathf.FloatToHalf(normalized);
                             }
                         }
                     });
@@ -290,7 +304,10 @@ namespace UnityVolumeRendering
                             progressHandler.ReportProgress(i, dimension, "Copying slice data.");
                             for (int j = 0; j < sliceDimension; j++, i++)
                             {
-                                pixelBytes[i] = (float)(data[i] - minValue) / maxRange;
+                                float sourceValue = (float)data[i];
+                                pixelBytes[i] = sourceValue <= 0.0f && minValue > 0.0f
+                                    ? 0.0f
+                                    : Mathf.Clamp01((sourceValue - minValue) / maxRange);
                             }
                         }
                     });
@@ -340,9 +357,12 @@ namespace UnityVolumeRendering
             await Task.Run(() => {
                 if (minDataValue == float.MaxValue || maxDataValue == float.MinValue)
                     CalculateValueBounds(progressHandler);
-                minValue = GetMinDataValue();
-                //maxValue = GetMaxDataValue();
-                maxValue = 223;
+                minValue = float.IsNaN(normalizationMinimum)
+                    ? GetMinDataValue()
+                    : normalizationMinimum;
+                maxValue = float.IsNaN(normalizationMaximum)
+                    ? 223.0f
+                    : normalizationMaximum;
                 maxRange = maxValue - minValue;
             });
             progressHandler.EndStage();
@@ -366,8 +386,11 @@ namespace UnityVolumeRendering
                         {
                             int iData = x + y * dimX + z * (dimX * dimY);
                             Vector3 grad = GetGrad(x, y, z, minValue, maxRange);
-
-                            textureTmp.SetPixel(x, y, z, new Color(grad.x, grad.y, grad.z, (float)(data[iData] - minValue) / maxRange));
+                            float sourceValue = (float)data[iData];
+                            float normalized = sourceValue <= 0.0f && minValue > 0.0f
+                                ? 0.0f
+                                : Mathf.Clamp01((sourceValue - minValue) / maxRange);
+                            textureTmp.SetPixel(x, y, z, new Color(grad.x, grad.y, grad.z, normalized));
                         }
                     }
                 }
@@ -406,8 +429,11 @@ namespace UnityVolumeRendering
                         {
                             int iData = x + y * dimX + z * (dimX * dimY);
                             Vector3 grad = GetGrad(x, y, z, minValue, maxRange);
-
-                            cols[iData] = new Color(grad.x, grad.y, grad.z, (float)(data[iData] - minValue) / maxRange);
+                            float sourceValue = (float)data[iData];
+                            float normalized = sourceValue <= 0.0f && minValue > 0.0f
+                                ? 0.0f
+                                : Mathf.Clamp01((sourceValue - minValue) / maxRange);
+                            cols[iData] = new Color(grad.x, grad.y, grad.z, normalized);
                         }
                     }
                     //for (int y = 0; y < dimY / 2; y++)

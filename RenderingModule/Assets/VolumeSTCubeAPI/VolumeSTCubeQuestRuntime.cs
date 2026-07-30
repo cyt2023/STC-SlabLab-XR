@@ -72,6 +72,12 @@ namespace UnityVolumeRendering
         }
     }
 
+    /// <summary>Marks a complete world-space panel as grip-movable.</summary>
+    public sealed class VolumeSTCubeQuestPanelHandle : MonoBehaviour
+    {
+        public Color accent = Color.cyan;
+    }
+
     /// <summary>Right Touch controller laser and trigger click implementation.</summary>
     public sealed class VolumeSTCubeQuestRayInteractor : MonoBehaviour
     {
@@ -81,11 +87,15 @@ namespace UnityVolumeRendering
         public bool TriggerHeld { get; private set; }
         public bool TriggerPressed { get; private set; }
         public bool TriggerReleased { get; private set; }
+        public bool GripHeld { get; private set; }
+        public bool GripPressed { get; private set; }
+        public bool GripReleased { get; private set; }
 
         private InputDevice device;
         private LineRenderer laser;
         private VolumeSTCubeQuestClickTarget hovered;
         private bool previousTrigger;
+        private bool previousGrip;
         private bool previousSecondary;
 
         private void Awake()
@@ -116,6 +126,7 @@ namespace UnityVolumeRendering
 
             Ray ray = new Ray(transform.position, transform.forward);
             UpdatePointer(ray, ReadButton(CommonUsages.triggerButton, CommonUsages.trigger));
+            UpdateGrip(ReadButton(CommonUsages.gripButton, CommonUsages.grip));
 
             bool secondary = false;
             device.TryGetFeatureValue(CommonUsages.secondaryButton, out secondary);
@@ -134,6 +145,7 @@ namespace UnityVolumeRendering
                 ? camera.ScreenPointToRay(Input.mousePosition)
                 : new Ray(transform.position, transform.forward);
             UpdatePointer(ray, Input.GetMouseButton(0));
+            UpdateGrip(Input.GetKey(KeyCode.G) || Input.GetMouseButton(2));
 
             bool secondary = Input.GetKey(KeyCode.B);
             if (secondary && !previousSecondary)
@@ -141,6 +153,14 @@ namespace UnityVolumeRendering
             previousSecondary = secondary;
         }
 #endif
+
+        private void UpdateGrip(bool grip)
+        {
+            GripPressed = grip && !previousGrip;
+            GripReleased = !grip && previousGrip;
+            GripHeld = grip;
+            previousGrip = grip;
+        }
 
         private void UpdatePointer(Ray ray, bool trigger)
         {
@@ -193,6 +213,7 @@ namespace UnityVolumeRendering
     /// <summary>Comfort locomotion and volume rotation for the two Touch controllers.</summary>
     public sealed class VolumeSTCubeQuestLocomotion : MonoBehaviour
     {
+        public Action ToggleSlabFrameRequested;
         public Transform head;
         public float moveSpeed = 2.2f;
         public float turnSpeed = 48.0f;
@@ -200,6 +221,7 @@ namespace UnityVolumeRendering
         private InputDevice left;
         private InputDevice right;
         private bool previousReset;
+        private bool previousSlabToggle;
         private Vector3 initialPosition;
         private Quaternion initialRotation;
         private Vector3 initialHeadEuler;
@@ -235,11 +257,17 @@ namespace UnityVolumeRendering
             if (right.TryGetFeatureValue(CommonUsages.primary2DAxis, out Vector2 turn))
             {
                 VolumeControllerObject controller = FindObjectOfType<VolumeControllerObject>();
+                VolumeSTCubeQuestSpatialWorkbench spatialWorkbench =
+                    FindObjectOfType<VolumeSTCubeQuestSpatialWorkbench>();
                 if (controller != null)
                 {
                     controller.transform.Rotate(Vector3.up, -turn.x * turnSpeed * Time.deltaTime, Space.World);
-                    float scale = Mathf.Clamp(controller.transform.localScale.x + turn.y * Time.deltaTime * 0.35f, 0.22f, 0.9f);
-                    controller.transform.localScale = Vector3.one * scale;
+                    if (spatialWorkbench == null || !spatialWorkbench.IsBoundaryEditing)
+                    {
+                        float scale = Mathf.Clamp(controller.transform.localScale.x +
+                            turn.y * Time.deltaTime * 0.35f, 0.22f, 0.9f);
+                        controller.transform.localScale = Vector3.one * scale;
+                    }
                 }
             }
 
@@ -263,6 +291,12 @@ namespace UnityVolumeRendering
                 }
             }
             previousReset = reset;
+
+            bool slabToggle = false;
+            left.TryGetFeatureValue(CommonUsages.secondaryButton, out slabToggle);
+            if (slabToggle && !previousSlabToggle)
+                ToggleSlabFrameRequested?.Invoke();
+            previousSlabToggle = slabToggle;
         }
 
 #if UNITY_EDITOR
@@ -286,16 +320,9 @@ namespace UnityVolumeRendering
                 head.localRotation = Quaternion.Euler(pitch, yaw, 0.0f);
             }
 
-            float wheel = Input.mouseScrollDelta.y;
-            if (Mathf.Abs(wheel) > 0.001f)
-            {
-                VolumeControllerObject controller = FindObjectOfType<VolumeControllerObject>();
-                if (controller != null)
-                {
-                    float scale = Mathf.Clamp(controller.transform.localScale.x + wheel * 0.035f, 0.22f, 0.9f);
-                    controller.transform.localScale = Vector3.one * scale;
-                }
-            }
+            // Desktop mouse-wheel scaling made the data volume drift away from the
+            // Field and its authored boundary planes. Field fitting is controlled by
+            // VolumeSTCubeQuestSpatialWorkbench.FrameVolume instead.
 
             if (Input.GetKeyDown(KeyCode.X))
             {
@@ -305,6 +332,9 @@ namespace UnityVolumeRendering
                 if (spatialWorkbench != null)
                     spatialWorkbench.ResetVolumeLayout();
             }
+
+            if (Input.GetKeyDown(KeyCode.Y))
+                ToggleSlabFrameRequested?.Invoke();
         }
 #endif
     }
@@ -382,7 +412,13 @@ namespace UnityVolumeRendering
             camera.orthographic = false;
             camera.nearClipPlane = 0.035f;
             camera.farClipPlane = 250.0f;
+#if UNITY_EDITOR
+            // Keep the normal Game view usable while Quest Link/OpenXR is connected.
+            // The Android player still renders to both headset eyes below.
+            camera.stereoTargetEye = StereoTargetEyeMask.None;
+#else
             camera.stereoTargetEye = StereoTargetEyeMask.Both;
+#endif
             camera.clearFlags = CameraClearFlags.SolidColor;
             camera.backgroundColor = new Color(0.025f, 0.035f, 0.055f, 1.0f);
 
@@ -421,13 +457,19 @@ namespace UnityVolumeRendering
             VolumeSTCubeQuestRayInteractor ray = rightHand.AddComponent<VolumeSTCubeQuestRayInteractor>();
 #endif
 
+            Transform leftControllerTransform = null;
+#if !UNITY_EDITOR
+            leftControllerTransform = leftHand.transform;
+#endif
+
             VolumeSTCubeQuestLocomotion locomotion = rig.AddComponent<VolumeSTCubeQuestLocomotion>();
             locomotion.head = camera.transform;
             rig.AddComponent<VolumeSTCubeQuestCompatibilityGuard>();
 
             VolumeSTCubeQuestSpatialWorkbench workbench = rig.AddComponent<VolumeSTCubeQuestSpatialWorkbench>();
-            workbench.Initialize(camera, ray);
+            workbench.Initialize(camera, ray, leftControllerTransform);
             ray.TogglePanelRequested = workbench.TogglePanel;
+            locomotion.ToggleSlabFrameRequested = workbench.ToggleSlabFrame;
 
 #if !UNITY_EDITOR
             rig.AddComponent<VolumeSTCubeQuestTrackingOrigin>();

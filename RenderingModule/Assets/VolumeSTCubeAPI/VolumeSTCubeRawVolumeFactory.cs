@@ -108,6 +108,25 @@ namespace UnityVolumeRendering
         {
             if (!string.IsNullOrEmpty(datasetName))
                 dataset.datasetName = datasetName;
+            bool isSalt =
+                (!string.IsNullOrEmpty(datasetName) &&
+                 datasetName.IndexOf("salt", System.StringComparison.OrdinalIgnoreCase) >= 0) ||
+                (!string.IsNullOrEmpty(dataset.filePath) &&
+                 dataset.filePath.IndexOf(
+                     "salt", System.StringComparison.OrdinalIgnoreCase) >= 0);
+            if (isSalt)
+            {
+                // The preprocessing pipeline maps every variable from the shared
+                // source range 1..500 into byte values 5..254. Salt must therefore
+                // stay on the same 0..255 display scale; per-variable stretching
+                // exaggerates its small voxel differences into false speckle.
+                // Source values used by analysis remain untouched.
+                dataset.normalizationMinimum = 0.0f;
+                dataset.normalizationMaximum = 255.0f;
+                Debug.Log(
+                    "VolumeSTCube salt display normalization applied: 0..255 shared scale for " +
+                    Path.GetFileName(dataset.filePath));
+            }
         }
 
         private static void DestroyObject(GameObject target)

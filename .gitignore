@@ -23,3 +23,5 @@
 *.csproj
 *.sln
 
+# Local S4D analysis jobs and test artifacts
+/.runtime/

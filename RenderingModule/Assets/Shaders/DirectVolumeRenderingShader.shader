@@ -5,6 +5,7 @@
         _DataTex ("Data Texture (Generated)", 3D) = "" {}
         _GradientTex("Gradient Texture (Generated)", 3D) = "" {}
         _NoiseTex("Noise Texture (Generated)", 2D) = "white" {}
+        _JitterFactor("Ray jitter factor", Range(0.0, 5.0)) = 5.0
         _TFTex("Transfer Function Texture (Generated)", 2D) = "" {}
         _MinVal("Min val", Range(0.0, 1.0)) = 0.0
         _MaxVal("Max val", Range(0.0, 1.0)) = 1.0
@@ -56,8 +57,6 @@
             #include "TricubicSampling.cginc"
 
             #define AMBIENT_LIGHTING_FACTOR 0.5
-            #define JITTER_FACTOR 5.0
-
             struct vert_in
             {
                 UNITY_VERTEX_INPUT_INSTANCE_ID
@@ -87,6 +86,7 @@
             sampler3D _GradientTex;
             sampler2D _NoiseTex;
             sampler2D _TFTex;
+            float _JitterFactor;
 
             float _MinVal;
             float _MaxVal;
@@ -341,7 +341,7 @@
                 float3 lightDir = normalize(ObjSpaceViewDir(float4(float3(0.0f, 0.0f, 0.0f), 0.0f)));
 
                 // Create a small random offset in order to remove artifacts
-                ray.startPos += (JITTER_FACTOR * ray.direction * raymarchInfo.stepSize) * tex2D(_NoiseTex, float2(i.uv.x, i.uv.y)).r;
+                ray.startPos += (_JitterFactor * ray.direction * raymarchInfo.stepSize) * tex2D(_NoiseTex, float2(i.uv.x, i.uv.y)).r;
 
                 float4 col = float4(0.0f, 0.0f, 0.0f, 0.0f);
                 float tDepth = raymarchInfo.numStepsRecip * (raymarchInfo.numSteps - 1);
@@ -470,7 +470,7 @@
                 float3 lightDir = normalize(ObjSpaceViewDir(float4(float3(0.0f, 0.0f, 0.0f), 0.0f)));
 
                 // Create a small random offset in order to remove artifacts
-                ray.startPos += (JITTER_FACTOR * ray.direction * raymarchInfo.stepSize) * tex2D(_NoiseTex, float2(i.uv.x, i.uv.y)).r;
+                ray.startPos += (_JitterFactor * ray.direction * raymarchInfo.stepSize) * tex2D(_NoiseTex, float2(i.uv.x, i.uv.y)).r;
 
                 float4 col = float4(0.0f, 0.0f, 0.0f, 0.0f);
                 float tDepth = raymarchInfo.numStepsRecip * (raymarchInfo.numSteps - 1);
@@ -611,7 +611,7 @@
                 RaymarchInfo raymarchInfo = initRaymarch(ray, MAX_NUM_STEPS);
 
                 // Create a small random offset in order to remove artifacts
-                ray.startPos = ray.startPos + (JITTER_FACTOR * ray.direction * raymarchInfo.stepSize) * tex2D(_NoiseTex, float2(i.uv.x, i.uv.y)).r;
+                ray.startPos = ray.startPos + (_JitterFactor * ray.direction * raymarchInfo.stepSize) * tex2D(_NoiseTex, float2(i.uv.x, i.uv.y)).r;
 
                 float4 col = float4(0,0,0,0);
                 for (int iStep = 0; iStep < raymarchInfo.numSteps; iStep++)

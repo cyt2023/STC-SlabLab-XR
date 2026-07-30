@@ -28,24 +28,62 @@ public class TClipper : MonoBehaviour
     public TextMeshPro timeRangeText;
     public TextMeshProUGUI upperPlaneText;
 
+    private void Awake()
+    {
+#if UNITY_ANDROID && !UNITY_EDITOR
+        enabled = false;
+#elif UNITY_EDITOR
+        // The Quest/desktop-preview workbench owns time and depth clipping.
+        // Disable this legacy scene component before Unity can schedule Start.
+        if (VolumeSTCubeQuestBootstrap.IsDesktopPreviewEnabled)
+            enabled = false;
+#endif
+    }
+
     // Start is called before the first frame update
     void Start()
     {
-#if UNITY_ANDROID && !UNITY_EDITOR
-        // The Quest workbench replaces the legacy desktop time clipper.
+#if UNITY_EDITOR || UNITY_ANDROID
+        // This project now uses the Slab Lab boundary authoring flow in both
+        // Editor preview and Quest builds. The legacy clipper is intentionally
+        // dormant on those targets.
         enabled = false;
         return;
-#endif
+#else
+        if (!enabled)
+            return;
+
+        if (GameObject.FindObjectOfType<VolumeSTCubeQuestSpatialWorkbench>() != null)
+        {
+            enabled = false;
+            return;
+        }
+        if (VolumeSTCubeQuestBootstrap.IsDesktopPreviewEnabled)
+        {
+            enabled = false;
+            return;
+        }
         volumeControllerObj = GameObject.FindObjectOfType<VolumeControllerObject>();
         map = GameObject.FindObjectOfType<Map>();
         upperPlane = GameObject.FindObjectOfType<UpperPlane>();
         controlPanel = GameObject.FindObjectOfType<ControlPanel>();
         anchorList = GameObject.FindObjectOfType<AnchorList>();
 
+        // The S4D Quest workbench intentionally disables the legacy map/upper-plane
+        // scene. In that mode these references are absent, so the desktop clipper
+        // must stay dormant instead of failing before the workbench can start.
+        if (map == null || upperPlane == null || controlPanel == null || volumeControllerObj == null ||
+            mapText == null || upperClipedText == null || timeRangeText == null || Camera.main == null)
+        {
+            enabled = false;
+            return;
+        }
+
         mapPositionY = map.transform.position.y;
         upperPlanePositionY = upperPlane.transform.position.y;
 
         updateTClipper();
+#endif
     }
 
 

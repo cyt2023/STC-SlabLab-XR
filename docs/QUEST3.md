@@ -38,6 +38,20 @@ adb reverse tcp:8010 tcp:8010
 
 Quest 使用 `http://127.0.0.1:8010`。每次重新插线或 ADB 服务重启后，需要重新执行端口反向命令。
 
+S4D Facet Grid 分析服务监听 `127.0.0.1:8020`。Quest 同样通过 ADB
+反向端口访问：
+
+```powershell
+adb reverse tcp:8020 tcp:8020
+```
+
+仓库根目录的 `Start-QuestDemo.ps1` 会自动启动 MatPlotAgent 和 S4D
+分析服务，并同时配置 8010、8020 两个反向端口。
+
+在 Unity Editor 中进入 Play Mode 时使用相同的空间工作台。进入
+`FULL MATRIX` 后点击 `GENERATE 3 x 3 WITH MATPLOTAGENT`，Unity 会将完整 Time × Depth Grid 提交到 S4D
+服务，再由 MatPlotAgent 一次生成共享色标的完整 Facet Grid。
+
 开发版数据目录为：
 
 `/data/user/0/com.volumestcube.quest/files/OneDrive_1_4-30-2026`

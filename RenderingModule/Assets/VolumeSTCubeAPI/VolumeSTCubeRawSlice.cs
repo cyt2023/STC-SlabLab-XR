@@ -14,6 +14,11 @@ namespace UnityVolumeRendering
     public sealed class VolumeSTCubeSliceDataset
     {
         public string Name { get; internal set; }
+        public string DatasetId { get; internal set; }
+        public string DatasetVersion { get; internal set; }
+        public string VariableId { get; internal set; }
+        public string Unit { get; internal set; }
+        public string ValueSemantics { get; internal set; }
         public string DirectoryPath { get; internal set; }
         public string[] RawPaths { get; internal set; }
         public string[] IniPaths { get; internal set; }
