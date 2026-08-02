@@ -38,7 +38,6 @@ RenderSettings:
   m_ReflectionIntensity: 1
   m_CustomReflection: {fileID: 0}
   m_Sun: {fileID: 0}
-  m_IndirectSpecularColor: {r: 0.4366756, g: 0.48427194, b: 0.5645252, a: 1}
   m_UseRadianceAmbientProbe: 0
 --- !u!157 &3
 LightmapSettings:
@@ -285,7 +284,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 7310885820088942735, guid: 2621c40ea5f6fd743959e1c601f6b8a0, type: 3}
       propertyPath: m_AnchoredPosition.x
-      value: -1107.2001
+      value: 2056.8372
       objectReference: {fileID: 0}
     - target: {fileID: 7310885820088942735, guid: 2621c40ea5f6fd743959e1c601f6b8a0, type: 3}
       propertyPath: m_AnchoredPosition.y
@@ -3977,7 +3976,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 7310885820088942735, guid: 2621c40ea5f6fd743959e1c601f6b8a0, type: 3}
       propertyPath: m_AnchoredPosition.x
-      value: -417.07275
+      value: 2746.9644
       objectReference: {fileID: 0}
     - target: {fileID: 7310885820088942735, guid: 2621c40ea5f6fd743959e1c601f6b8a0, type: 3}
       propertyPath: m_AnchoredPosition.y
@@ -4627,7 +4626,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 3197985671772109501, guid: 31801bb938a173249a0c61e68df4034f, type: 3}
       propertyPath: m_AnchoredPosition.x
-      value: -1798
+      value: 1366.0372
       objectReference: {fileID: 0}
     - target: {fileID: 3197985671772109501, guid: 31801bb938a173249a0c61e68df4034f, type: 3}
       propertyPath: m_AnchoredPosition.y
@@ -4974,7 +4973,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 8923836231357076522, guid: 7b37032d5c0866740811af30e38fcf99, type: 3}
       propertyPath: m_AnchoredPosition.x
-      value: -721.8
+      value: 2442.2373
       objectReference: {fileID: 0}
     - target: {fileID: 8923836231357076522, guid: 7b37032d5c0866740811af30e38fcf99, type: 3}
       propertyPath: m_AnchoredPosition.y
@@ -5413,7 +5412,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 7310885820088942735, guid: 2621c40ea5f6fd743959e1c601f6b8a0, type: 3}
       propertyPath: m_AnchoredPosition.x
-      value: -1486.3
+      value: 1677.7372
       objectReference: {fileID: 0}
     - target: {fileID: 7310885820088942735, guid: 2621c40ea5f6fd743959e1c601f6b8a0, type: 3}
       propertyPath: m_AnchoredPosition.y

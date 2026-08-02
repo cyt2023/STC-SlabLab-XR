@@ -133,23 +133,59 @@ class IndexBucket(BaseModel):
     indices: list[int] = Field(min_length=1)
 
 
+class DimensionRoleAssignment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    dimension: Literal["time", "depth", "horizontal", "variable"]
+    role: Literal["fixed", "faceted", "mapped"]
+
+
 class FacetGridRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     datasetId: str
     variableId: str
-    timeBuckets: Annotated[list[IndexBucket], Field(min_length=1, max_length=3)]
-    depthBuckets: Annotated[list[IndexBucket], Field(min_length=1, max_length=3)]
+    timeBuckets: Annotated[list[IndexBucket], Field(min_length=1, max_length=9)]
+    depthBuckets: Annotated[list[IndexBucket], Field(min_length=1, max_length=9)]
+    dimensionRoles: list[DimensionRoleAssignment] = Field(default_factory=list)
+    rawIntent: str = Field(default="", max_length=2000)
+    analyticTask: Literal[
+        "characterize_distribution",
+        "find_anomalies",
+        "determine_range",
+        "characterize_trend",
+        "correlate",
+        "cluster",
+    ] = "characterize_distribution"
+    requestedCellIds: list[str] = Field(default_factory=list, max_length=81)
+    hasSharedScaleOverride: bool = False
+    sharedScaleMinimum: float = 0.0
+    sharedScaleMaximum: float = 0.0
     chartType: Literal["horizontal_heatmap"] = "horizontal_heatmap"
     colorMap: str = "viridis"
     missingPolicy: Literal["exclude"] = "exclude"
     scalePolicy: Literal["shared_across_grid"] = "shared_across_grid"
 
+    @model_validator(mode="after")
+    def validate_dimension_roles(self) -> "FacetGridRequest":
+        names = [assignment.dimension for assignment in self.dimensionRoles]
+        if len(names) != len(set(names)):
+            raise ValueError("dimensionRoles contains duplicate dimensions")
+        if (
+            self.hasSharedScaleOverride
+            and self.sharedScaleMaximum <= self.sharedScaleMinimum
+        ):
+            raise ValueError("shared scale maximum must be greater than minimum")
+        return self
+
 
 class IntentResolutionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    text: str = Field(min_length=1, max_length=2000)
+    # Empty input is a valid Full Matrix action.  The v4 interaction contract
+    # resolves it to the default distribution task instead of blocking the
+    # user's workflow in Unity.
+    text: str = Field(default="", max_length=2000)
     variableId: str | None = None
     variableDisplayName: str | None = None
     unit: str | None = None

@@ -13,6 +13,8 @@ namespace UnityVolumeRendering
     /// </summary>
     public sealed class VolumeSTCubeQuestSpatialWorkbench : MonoBehaviour
     {
+        private const int MaxFacetAxisBuckets = 9;
+        private const int MaxFacetCells = MaxFacetAxisBuckets * MaxFacetAxisBuckets;
         private enum Stage { DatasetImport, Field, Slab, Matrix, Analyze, Result }
         private enum DimensionRole { Fixed, Faceted, Mapped }
         private enum BoundaryDimension { Time, Depth, Horizontal, Variable }
@@ -28,6 +30,13 @@ namespace UnityVolumeRendering
             public string snapshotId;
             public string datasetId;
             public string variableId;
+            public string rawIntent;
+            public string analyticTask;
+            public string intentDisplayLabel;
+            public bool hasResolvedIntent;
+            public S4DDigestResult digest;
+            public string digestError;
+            public bool digestPending;
             public string title;
             public string subtitle;
             public Texture2D gridImage;
@@ -45,11 +54,30 @@ namespace UnityVolumeRendering
             public bool pinned;
             public bool dismissed;
             public bool stale;
+            public bool[] staleCells;
+            public bool[] verifiedCells;
+            public bool[] suspectCells;
+            public bool[] pinnedCells;
+            public float sharedMinimum;
+            public float sharedMaximum;
+            public string sharedUnit;
+            public string[] cellSnapshotIds;
+        }
+
+        private sealed class TrailEventState
+        {
+            public int sequence;
+            public string nodeId;
+            public string kind;
+            public string detail;
         }
 
         private readonly List<VolumeSTCubeSliceDataset> datasets = new List<VolumeSTCubeSliceDataset>();
         private readonly List<GameObject> timeMarkers = new List<GameObject>();
         private readonly List<AnalysisNodeState> analysisNodes = new List<AnalysisNodeState>();
+        private readonly List<TrailEventState> trailEvents =
+            new List<TrailEventState>();
+        private int nextTrailEventSequence = 1;
         private readonly LineRenderer[] regionLines = new LineRenderer[40];
         private readonly GameObject[] timeBoundaryHandles = new GameObject[2];
         private readonly GameObject[] depthBoundaryPlanes = new GameObject[2];
@@ -124,21 +152,31 @@ namespace UnityVolumeRendering
         private VolumeDataset groundAggregateDataset;
         private Texture2D slabTexture;
         private Texture2D[] matrixTextures = new Texture2D[0];
+        private readonly Texture2D[] streamingCellTextures = new Texture2D[MaxFacetCells];
         private Texture2D matrixPreviewAtlas;
-        private readonly float[] matrixMinimums = new float[9];
-        private readonly float[] matrixMaximums = new float[9];
-        private readonly float[] matrixMeans = new float[9];
+        private readonly float[] matrixMinimums = new float[MaxFacetCells];
+        private readonly float[] matrixMaximums = new float[MaxFacetCells];
+        private readonly float[] matrixMeans = new float[MaxFacetCells];
         private Texture2D s4dGridImage;
+        private Texture2D sharedColorbarTexture;
         private Texture2D chartImage;
         private string s4dGridFailure = string.Empty;
         private string s4dChartResultJson;
         private string s4dSnapshotId;
+        private string s4dJobId;
+        private S4DDigestResult currentDigest;
+        private string digestError = string.Empty;
+        private bool digestRunning;
+        private string groundAggregateSnapshotId;
+        private float s4dSharedMinimum;
+        private float s4dSharedMaximum = 1.0f;
+        private string s4dSharedUnit = string.Empty;
         private VolumeSTCubeS4DAnalysisClient s4dClient;
         private bool datasetManifestResolving;
         private string datasetManifestError = string.Empty;
         private bool groundAggregateLoading;
-        private int[] matrixTimes = new int[3];
-        private int[] matrixDepths = new int[3];
+        private int[] matrixTimes = new int[MaxFacetAxisBuckets];
+        private int[] matrixDepths = new int[MaxFacetAxisBuckets];
         private S4DIndexBucketRequest[] activeTimeBuckets;
         private S4DIndexBucketRequest[] activeDepthBuckets;
         private S4DIndexBucketRequest[] authoredTimeBuckets;
@@ -146,6 +184,11 @@ namespace UnityVolumeRendering
         private int activeGridColumns = 3;
         private int activeGridRows = 3;
         private bool activeGridTransposed;
+        private bool facetGridLayered;
+        private int facetGridPeeledLayers;
+        private bool facetGridPreviousTransposed;
+        private int facetGridPreviousColumns = 3;
+        private int facetGridPreviousRows = 3;
         private bool pivotTransposed;
         private int selectedTime;
         private int selectedZ;
@@ -173,6 +216,7 @@ namespace UnityVolumeRendering
         private float depthBoundaryLow = 0.24f;
         private float depthBoundaryHigh = 0.68f;
         private bool boundaryEditActive;
+        private Stage boundaryReturnStage = Stage.Slab;
         private bool authorBoundaryConfirmed;
         private bool initialBoundarySetupActive;
         private bool initialTimeBoundaryComplete;
@@ -195,6 +239,8 @@ namespace UnityVolumeRendering
         private bool intentResolving;
         private string intentMode = "CHARACTERIZE DISTRIBUTION";
         private string intentFocus = string.Empty;
+        private string intentTask = "characterize_distribution";
+        private bool fullMatrixPendingIntent;
         private string intentResolutionError = string.Empty;
         private float intentConfidence;
         private bool intentUsedFallback;
@@ -205,14 +251,20 @@ namespace UnityVolumeRendering
         private DraftOperation draftOperation = DraftOperation.None;
         private AnalysisNodeState currentAnalysisNode;
         private string draftSourceNodeId;
+        private string pendingDeleteNodeId;
         private int nextAnalysisNodeNumber = 1;
         private GroundMode groundMode = GroundMode.Aggregate;
         private int selectedGridColumn = 1;
         private int selectedGridRow;
         private bool gridCellSelected;
         private bool selectedCellPinned;
-        private readonly bool[] facetCellPinned = new bool[9];
-        private readonly bool[] facetCellInspected = new bool[9];
+        private readonly bool[] facetCellPinned = new bool[MaxFacetCells];
+        private readonly bool[] facetCellInspected = new bool[MaxFacetCells];
+        private readonly bool[] facetCellBoundarySuspect = new bool[MaxFacetCells];
+        private readonly bool[] facetCellStale = new bool[MaxFacetCells];
+        private readonly bool[] rematerializedCellMask = new bool[MaxFacetCells];
+        private readonly string[] facetCellSnapshotIds = new string[MaxFacetCells];
+        private bool rematerializingStaleCells;
         private readonly DimensionRole[] roles =
         {
             DimensionRole.Faceted,
@@ -220,10 +272,18 @@ namespace UnityVolumeRendering
             DimensionRole.Mapped,
             DimensionRole.Fixed
         };
-        private readonly bool[] selectedTimeTicks = { true, true, true };
-        private readonly bool[] selectedDepthTicks = { true, true, true };
+        private readonly bool[] selectedTimeTicks = new bool[MaxFacetAxisBuckets];
+        private readonly bool[] selectedDepthTicks = new bool[MaxFacetAxisBuckets];
+        private readonly int[] timeRollupGroups = new int[MaxFacetAxisBuckets];
+        private readonly int[] depthRollupGroups = new int[MaxFacetAxisBuckets];
+        private int draftTargetDimension;
+        private int activeRollupGroup = 1;
+        private int digestColumnPage;
+        private int digestRowPage;
         private float progress;
         private TouchScreenKeyboard keyboard;
+        private bool voiceInputActive;
+        private bool voiceReviewPending;
         private string prompt = "Compare the selected region with the rest of the XY slab and explain the strongest spatial difference.";
         private string matPlotUrl = "http://127.0.0.1:8010";
         private string s4dUrl = "http://127.0.0.1:8020";
@@ -231,6 +291,8 @@ namespace UnityVolumeRendering
         // A restrained scale keeps dense analytical panels readable in Quest without
         // making labels collide with their cards and controls.
         private const float UiFontScale = 1.22f;
+        private const float FieldOpacity = 0.82f;
+        private const float GroundContextOpacity = 0.16f;
         private const float FieldHalfWidth = 0.90f;
         private const float FieldHalfHeight = 0.84f;
         private const float FieldHalfDepth = 0.66f;
@@ -254,7 +316,11 @@ namespace UnityVolumeRendering
         private static readonly Vector3 PrimaryToolDockPosition =
             new Vector3(0.44f, 1.48f, 1.05f);
         private static readonly Vector3 BoundaryToolDockPosition =
-            new Vector3(0.82f, 1.48f, 1.02f);
+            new Vector3(0.20f, 1.48f, 1.02f);
+        private static readonly Vector3 SlabPreviewDockPosition =
+            new Vector3(-0.25f, 2.02f, 1.10f);
+        private static readonly Vector3 IntentToolDockPosition =
+            new Vector3(0.46f, 2.02f, 1.08f);
         private static Sprite roundedUiSprite;
 
         public bool IsBoundaryEditing
@@ -277,6 +343,7 @@ namespace UnityVolumeRendering
                 return;
             font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
             prompt = PlayerPrefs.GetString("VolumeSTCube.Quest.SpatialPrompt", prompt);
+            ResetSelectedTicksToActiveBuckets();
             matPlotUrl = PlayerPrefs.GetString("VolumeSTCube.Quest.MatPlotUrl", matPlotUrl);
             s4dUrl = PlayerPrefs.GetString("VolumeSTCube.Quest.S4DUrl", s4dUrl);
             HideInitialSceneVolumes();
@@ -760,7 +827,7 @@ namespace UnityVolumeRendering
             groundTimeRangeLine = CreateWorldLine("Ground time bucket range", timeRail,
                 Vector3.zero, Vector3.zero, TimeColor, 0.052f);
             groundTimeRangeLine.gameObject.SetActive(false);
-            groundTimeRangeLabel = CreateWorldLabel("TIME BUCKET", Vector3.zero, 0.009f,
+            groundTimeRangeLabel = CreateWorldLabel("TIME BUCKET", Vector3.zero, 0.007f,
                 TextAnchor.MiddleCenter, TimeColor, timeRail);
             groundTimeRangeLabel.gameObject.SetActive(false);
 
@@ -795,7 +862,7 @@ namespace UnityVolumeRendering
                 plane.GetComponent<Renderer>().material = planeMaterial;
                 groundDepthRangePlanes[index] = plane;
             }
-            groundDepthRangeLabel = CreateWorldLabel("DEPTH BUCKET", Vector3.zero, 0.009f,
+            groundDepthRangeLabel = CreateWorldLabel("DEPTH BUCKET", Vector3.zero, 0.0065f,
                 TextAnchor.MiddleLeft, Purple);
             SetGroundEvidenceVisuals(false);
         }
@@ -1576,7 +1643,7 @@ namespace UnityVolumeRendering
                 "Author Boundary Panel",
                 BoundaryToolDockPosition,
                 new Vector2(900, 760),
-                0.00072f,
+                0.00060f,
                 Amber);
             boundaryContent = boundaryCanvas.GetComponent<RectTransform>();
             boundaryCanvas.gameObject.SetActive(false);
@@ -1600,6 +1667,11 @@ namespace UnityVolumeRendering
 
         private void BeginBoundaryEditSession(BoundaryDimension dimension)
         {
+            // A panel may have been grabbed in an earlier step. Every authored
+            // boundary session starts from the tested, fully visible dock.
+            if (boundaryCanvas != null)
+                boundaryCanvas.transform.localPosition = BoundaryToolDockPosition;
+            boundaryReturnStage = stage;
             boundaryDimension = dimension;
             savedTimeBoundaryStart = timeBoundaryStart;
             savedTimeBoundaryEnd = timeBoundaryEnd;
@@ -1643,7 +1715,7 @@ namespace UnityVolumeRendering
                 ShowPrimaryTool(panelCanvas);
             stage = cancelledInitialSetup && !authorBoundaryConfirmed
                 ? Stage.Field
-                : Stage.Slab;
+                : boundaryReturnStage;
             BuildStage();
             SetStatus(cancelledInitialSetup
                 ? "Author Boundary cancelled. Choose a variable to start again."
@@ -1777,7 +1849,7 @@ namespace UnityVolumeRendering
         {
             facetGridCanvas = CreateFloatingCanvas(
                 "S4D Anchored Facet Grid",
-                new Vector3(0.64f, 2.05f, 1.20f),
+                new Vector3(0.28f, 1.76f, 1.20f),
                 new Vector2(1460, 820),
                 0.00060f,
                 Cyan);
@@ -1790,9 +1862,9 @@ namespace UnityVolumeRendering
         {
             slabPreviewCanvas = CreateFloatingCanvas(
                 "FacetSlab Configuration Preview",
-                // The preview owns the upper-left workspace lane. Keep a generous
-                // physical gap from both the main console and the intent composer.
-                new Vector3(0.30f, 2.18f, 1.10f),
+                // Upper-left lane, inside the default Quest/desktop forward view.
+                // Its right edge stops before the intent composer begins.
+                SlabPreviewDockPosition,
                 new Vector2(900, 610),
                 0.00066f,
                 Green);
@@ -1805,9 +1877,9 @@ namespace UnityVolumeRendering
         {
             intentCanvas = CreateFloatingCanvas(
                 "MatPlotAgent Intent Composer",
-                // Separate upper-right lane; its near edge no longer intersects the
-                // enlarged 3 x 3 preview panel.
-                new Vector3(1.10f, 2.12f, 1.08f),
+                // Separate upper-right lane. Keep the entire prompt and action row
+                // inside the initial forward view instead of requiring a head turn.
+                IntentToolDockPosition,
                 new Vector2(650, 520),
                 0.00060f,
                 Purple);
@@ -1839,8 +1911,20 @@ namespace UnityVolumeRendering
 
             intentPromptText = CreateTextBox(intentContent, prompt,
                 new Vector2(-58, 54), new Vector2(450, 82), 15);
-            CreateButton(intentContent, "EDIT TEXT", new Vector2(242, 54),
-                new Vector2(112, 48), Card, OpenKeyboard);
+            if (voiceReviewPending)
+            {
+                CreateButton(intentContent, "CONFIRM", new Vector2(242, 72),
+                    new Vector2(112, 34), Green, ConfirmVoiceInput);
+                CreateButton(intentContent, "RE-RECORD", new Vector2(242, 34),
+                    new Vector2(112, 34), Purple, OpenKeyboard);
+            }
+            else
+            {
+                CreateButton(intentContent,
+                    voiceInputActive ? "LISTENING..." : "VOICE / TEXT",
+                    new Vector2(242, 54), new Vector2(112, 48),
+                    voiceInputActive ? Amber : Card, OpenKeyboard);
+            }
             CreateText(intentContent,
                 intentResolving ? "2  RESOLVING" :
                 intentConfigured ? "2  RESOLVED TASK" : "2  RESOLVE TASK",
@@ -1851,6 +1935,11 @@ namespace UnityVolumeRendering
                 intentMode + "\n9 cells  •  identical encoding  •  shared color scale",
                 1, FontStyle.Bold, new Vector2(72, -142), new Vector2(1, 1),
                 TextAnchor.MiddleLeft, intentConfigured ? Green : Amber);
+            CreateText(intentContent,
+                "9 CELLS  /  IDENTICAL ENCODING  /  SHARED COLOR SCALE",
+                10, FontStyle.Bold, new Vector2(45, -132),
+                new Vector2(485, 20), TextAnchor.MiddleLeft,
+                intentConfigured ? Green : Amber);
 
             CreateText(intentContent,
                 intentResolving
@@ -1874,17 +1963,39 @@ namespace UnityVolumeRendering
                 new Vector2(260, 52), intentResolving ? Card : Purple,
                 ApplyIntentToFrame);
             CreateButton(intentContent,
-                intentConfigured ? "FULL MATRIX" : "FULL MATRIX / LOCKED",
+                intentConfigured ? "FULL MATRIX" : "FULL MATRIX / USE DEFAULT",
                 new Vector2(165, -182),
-                new Vector2(280, 52), intentConfigured ? Amber : Card, BeginGridPlacement);
+                new Vector2(280, 52), intentConfigured ? Amber : Cyan, BeginGridPlacement);
             CreateButton(intentContent, "CLOSE", new Vector2(250, 214),
                 new Vector2(100, 34), Card, () => intentCanvas.gameObject.SetActive(false));
         }
 
         private void ApplyIntentToFrame()
         {
-            if (intentResolving || string.IsNullOrWhiteSpace(prompt))
+            if (intentResolving)
                 return;
+            if (voiceReviewPending)
+                ConfirmVoiceInput();
+            fullMatrixPendingIntent = false;
+            ResolveCurrentIntent();
+        }
+
+        private void ConfirmVoiceInput()
+        {
+            voiceInputActive = false;
+            voiceReviewPending = false;
+            intentConfigured = false;
+            intentResolutionError = string.Empty;
+            PlayerPrefs.SetString("VolumeSTCube.Quest.SpatialPrompt", prompt);
+            PlayerPrefs.Save();
+            SetStatus("Recognized intent text confirmed. Select Resolve & Apply.");
+            if (intentCanvas != null && intentCanvas.gameObject.activeSelf)
+                BuildIntentPanel();
+            RefreshIntentSurfaces();
+        }
+
+        private void ResolveCurrentIntent()
+        {
             intentConfigured = false;
             intentResolving = true;
             intentResolutionError = string.Empty;
@@ -1916,6 +2027,7 @@ namespace UnityVolumeRendering
             intentResolving = false;
             if (resolution == null)
             {
+                fullMatrixPendingIntent = false;
                 intentConfigured = false;
                 intentResolutionError = string.IsNullOrWhiteSpace(error)
                     ? "The intent could not be resolved."
@@ -1928,12 +2040,15 @@ namespace UnityVolumeRendering
             intentMode = string.IsNullOrWhiteSpace(resolution.displayLabel)
                 ? resolution.analyticTask.Replace("_", " ").ToUpperInvariant()
                 : resolution.displayLabel;
+            intentTask = string.IsNullOrWhiteSpace(resolution.analyticTask)
+                ? "characterize_distribution"
+                : resolution.analyticTask;
             intentFocus = resolution.focus;
             intentConfidence = resolution.confidence;
             intentUsedFallback = resolution.usedFallback;
             intentResolutionError = string.Empty;
-            if (!string.IsNullOrWhiteSpace(resolution.normalizedInstruction))
-                prompt = resolution.normalizedInstruction;
+            // Keep the user's raw text intact. The normalized instruction is
+            // resolved metadata, not a replacement for the authored prompt.
             PlayerPrefs.SetString("VolumeSTCube.Quest.SpatialPrompt", prompt);
             PlayerPrefs.Save();
             if (slabPreviewCanvas != null)
@@ -1942,6 +2057,11 @@ namespace UnityVolumeRendering
             RefreshIntentSurfaces();
             SetStatus(intentMode +
                 " resolved and applied to all nine Frame cells. Confirm Full Matrix.");
+            if (fullMatrixPendingIntent)
+            {
+                fullMatrixPendingIntent = false;
+                ContinueGridPlacement();
+            }
         }
 
         private void RefreshIntentSurfaces()
@@ -2189,6 +2309,22 @@ namespace UnityVolumeRendering
                 FontStyle.Bold, new Vector2(0, 326), new Vector2(1370, 46),
                 TextAnchor.MiddleLeft, gridStale ? Amber : Ink);
 
+            if (placementConfirmed && s4dGridImage != null)
+            {
+                CreateButton(facetGridContent, facetGridLayered ? "2D GRID" : "3D LAYERS",
+                    new Vector2(338, 330), new Vector2(180, 42),
+                    facetGridLayered ? Purple : Card, ToggleFacetGridViewMode);
+                if (facetGridLayered)
+                {
+                    CreateButton(facetGridContent, "PEEL +",
+                        new Vector2(500, 330), new Vector2(125, 42), Amber,
+                        PeelFacetGridLayer);
+                    CreateButton(facetGridContent, "RESET",
+                        new Vector2(625, 330), new Vector2(110, 42), Card,
+                        ResetFacetGridPeel);
+                }
+            }
+
             CreatePanelCard(facetGridContent, new Vector2(0, 266), new Vector2(1370, 72), Cyan);
             CreateText(facetGridContent,
                 selectedDataset == null
@@ -2207,10 +2343,10 @@ namespace UnityVolumeRendering
                     new Vector2(900, 500), false);
                 BuildFacetSelectionCard(true);
             }
-            else if (jobRunning || s4dGridImage == null)
+            else if (s4dGridImage == null)
             {
-                CreateFacetPreviewCells(facetGridContent, new Vector2(-230, 5),
-                    new Vector2(900, 500), true);
+                CreateMaterializedFacetCells(facetGridContent, null,
+                    new Vector2(-230, 5), new Vector2(900, 500));
                 CreatePanelCard(facetGridContent, new Vector2(500, 10), new Vector2(330, 390), Amber);
                 CreateText(facetGridContent,
                     jobRunning ? Mathf.RoundToInt(progress * 100.0f) + "%" : "FAILED",
@@ -2233,7 +2369,14 @@ namespace UnityVolumeRendering
             {
                 CreateMaterializedFacetCells(facetGridContent, s4dGridImage,
                     new Vector2(-235, 10), new Vector2(900, 500));
+                BuildSharedColorScale(facetGridContent);
                 BuildFacetSelectionCard(false);
+                if (jobRunning)
+                    CreateText(facetGridContent,
+                        Mathf.RoundToInt(progress * 100.0f) +
+                        "%  /  UPDATING STALE CELLS",
+                        13, FontStyle.Bold, new Vector2(-235, -274),
+                        new Vector2(880, 24), TextAnchor.MiddleCenter, Amber);
             }
 
             if (!placementConfirmed)
@@ -2270,6 +2413,65 @@ namespace UnityVolumeRendering
             }
         }
 
+        private void ToggleFacetGridViewMode()
+        {
+            int selectedTimeIndex = DisplayTimeBucketIndex(
+                selectedGridColumn, selectedGridRow);
+            int selectedDepthIndex = DisplayDepthBucketIndex(
+                selectedGridColumn, selectedGridRow);
+            if (!facetGridLayered)
+            {
+                facetGridPreviousTransposed = activeGridTransposed;
+                facetGridPreviousColumns = activeGridColumns;
+                facetGridPreviousRows = activeGridRows;
+                facetGridLayered = true;
+                activeGridTransposed = false;
+                activeGridColumns = Mathf.Max(1,
+                    activeTimeBuckets != null ? activeTimeBuckets.Length : 3);
+                activeGridRows = Mathf.Max(1,
+                    activeDepthBuckets != null ? activeDepthBuckets.Length : 3);
+                selectedGridColumn = Mathf.Clamp(selectedTimeIndex, 0,
+                    activeGridColumns - 1);
+                selectedGridRow = Mathf.Clamp(selectedDepthIndex, 0,
+                    activeGridRows - 1);
+            }
+            else
+            {
+                facetGridLayered = false;
+                activeGridTransposed = facetGridPreviousTransposed;
+                activeGridColumns = facetGridPreviousColumns;
+                activeGridRows = facetGridPreviousRows;
+                selectedGridColumn = activeGridTransposed
+                    ? Mathf.Clamp(selectedDepthIndex, 0, activeGridColumns - 1)
+                    : Mathf.Clamp(selectedTimeIndex, 0, activeGridColumns - 1);
+                selectedGridRow = activeGridTransposed
+                    ? Mathf.Clamp(selectedTimeIndex, 0, activeGridRows - 1)
+                    : Mathf.Clamp(selectedDepthIndex, 0, activeGridRows - 1);
+            }
+            facetGridPeeledLayers = 0;
+            SetStatus(facetGridLayered
+                ? "Facet Grid switched to 3D depth layers. Use PEEL to reveal deeper evidence."
+                : "Facet Grid returned to the flat 2D comparison layout.");
+            BuildFacetGridPanel();
+        }
+
+        private void PeelFacetGridLayer()
+        {
+            int rowCount = Mathf.Clamp(activeGridRows, 1, MaxFacetAxisBuckets);
+            facetGridPeeledLayers = (facetGridPeeledLayers + 1) % rowCount;
+            SetStatus(facetGridPeeledLayers == 0
+                ? "Layer peel reset; all depth layers are visible."
+                : facetGridPeeledLayers + " front depth layer(s) peeled away.");
+            BuildFacetGridPanel();
+        }
+
+        private void ResetFacetGridPeel()
+        {
+            facetGridPeeledLayers = 0;
+            SetStatus("Layer peel reset; surface, middle, and deep are visible.");
+            BuildFacetGridPanel();
+        }
+
         private void BuildFacetSelectionCard(bool placementPreview)
         {
             Color accent = gridCellSelected
@@ -2277,6 +2479,7 @@ namespace UnityVolumeRendering
                 : Cyan;
             CreatePanelCard(facetGridContent, new Vector2(515, 5),
                 new Vector2(340, 500), accent);
+            BuildFacetAxisGizmo();
 
             if (!gridCellSelected)
             {
@@ -2299,7 +2502,8 @@ namespace UnityVolumeRendering
                         ? "Select a cell to inspect it.\nGrip moves the Grid; trigger anchors it."
                         : "Select a cell to inspect, pin, or ground it back to the continuous field.",
                     13, FontStyle.Normal, new Vector2(515, -174),
-                    new Vector2(280, 72), TextAnchor.UpperLeft, Muted);
+                    new Vector2(280, 52), TextAnchor.UpperLeft, Muted);
+                BuildGridSnapshotActions();
                 return;
             }
 
@@ -2348,6 +2552,99 @@ namespace UnityVolumeRendering
             CreateButton(facetGridContent, "DISMISS",
                 new Vector2(595, -170), new Vector2(135, 44),
                 Card, DismissSelectedCell);
+            BuildGridSnapshotActions();
+        }
+
+        private void BuildFacetAxisGizmo()
+        {
+            CreateText(facetGridContent, "AXIS GIZMO", 9, FontStyle.Bold,
+                new Vector2(608, 218), new Vector2(90, 16),
+                TextAnchor.MiddleRight, Muted);
+            CreateUiRule(facetGridContent, new Vector2(630, 198),
+                new Vector2(42, 4), TimeColor, 0.0f);
+            CreateUiRule(facetGridContent, new Vector2(609, 177),
+                new Vector2(42, 4), VariableColor, 90.0f);
+            CreateUiRule(facetGridContent, new Vector2(614, 185),
+                new Vector2(34, 4), DepthAxisColor, 42.0f);
+            CreateText(facetGridContent, "X", 9, FontStyle.Bold,
+                new Vector2(655, 198), new Vector2(14, 14),
+                TextAnchor.MiddleCenter, TimeColor);
+            CreateText(facetGridContent, "Y", 9, FontStyle.Bold,
+                new Vector2(609, 153), new Vector2(14, 14),
+                TextAnchor.MiddleCenter, VariableColor);
+            CreateText(facetGridContent, "Z", 9, FontStyle.Bold,
+                new Vector2(638, 165), new Vector2(14, 14),
+                TextAnchor.MiddleCenter, DepthAxisColor);
+        }
+
+        private static void CreateUiRule(RectTransform parent, Vector2 position,
+            Vector2 size, Color color, float angle)
+        {
+            GameObject ruleObject = new GameObject("Axis rule",
+                typeof(RectTransform), typeof(Image));
+            ruleObject.layer = 5;
+            ruleObject.transform.SetParent(parent, false);
+            RectTransform rule = ruleObject.GetComponent<RectTransform>();
+            rule.sizeDelta = size;
+            rule.anchoredPosition = position;
+            rule.localRotation = Quaternion.Euler(0.0f, 0.0f, angle);
+            ruleObject.GetComponent<Image>().color = color;
+        }
+
+        private void BuildGridSnapshotActions()
+        {
+            bool pinned = currentAnalysisNode != null &&
+                currentAnalysisNode.pinned;
+            bool confirmingDelete = currentAnalysisNode != null &&
+                pendingDeleteNodeId == currentAnalysisNode.nodeId;
+            CreateButton(facetGridContent, pinned ? "UNPIN GRID" : "PIN GRID",
+                new Vector2(420, -221), new Vector2(94, 34),
+                pinned ? Amber : Card, ToggleCurrentGridPin);
+            CreateButton(facetGridContent, "DISMISS",
+                new Vector2(520, -221), new Vector2(94, 34),
+                Card, DismissCurrentGrid);
+            CreateButton(facetGridContent,
+                confirmingDelete ? "CONFIRM" : "DELETE",
+                new Vector2(620, -221), new Vector2(94, 34),
+                confirmingDelete ? Danger : Card, DeleteCurrentGridLeaf);
+        }
+
+        private void ToggleCurrentGridPin()
+        {
+            if (currentAnalysisNode == null)
+                return;
+            currentAnalysisNode.pinned = !currentAnalysisNode.pinned;
+            SetStatus(currentAnalysisNode.pinned
+                ? currentAnalysisNode.nodeId +
+                    " pinned in the workspace and SlabTrail."
+                : currentAnalysisNode.nodeId + " grid pin released.");
+            BuildFacetGridPanel();
+            if (trailCanvas != null && trailCanvas.gameObject.activeSelf)
+                BuildTrailPanel();
+        }
+
+        private void DismissCurrentGrid()
+        {
+            if (currentAnalysisNode != null)
+                currentAnalysisNode.dismissed = true;
+            if (facetGridCanvas != null)
+                facetGridCanvas.gameObject.SetActive(false);
+            ShowPrimaryTool(trailCanvas);
+            BuildTrailPanel();
+            SetStatus("Grid dismissed from the workspace. Select its SlabTrail " +
+                "node to restore the immutable snapshot.");
+        }
+
+        private void DeleteCurrentGridLeaf()
+        {
+            if (currentAnalysisNode == null)
+                return;
+            AnalysisNodeState target = currentAnalysisNode;
+            DeleteAnalysisLeaf(target);
+            if (currentAnalysisNode == target &&
+                facetGridCanvas != null &&
+                facetGridCanvas.gameObject.activeSelf)
+                BuildFacetGridPanel();
         }
 
         private void SelectFacetPreviewCell(int column, int row)
@@ -2358,8 +2655,6 @@ namespace UnityVolumeRendering
             int selectedIndex = SourceCellIndex(selectedGridColumn, selectedGridRow);
             selectedCellPinned = facetCellPinned[Mathf.Clamp(
                 selectedIndex, 0, facetCellPinned.Length - 1)];
-            facetCellInspected[Mathf.Clamp(
-                selectedIndex, 0, facetCellInspected.Length - 1)] = true;
             BuildMatrixBucketSelections();
             int timeIndex = DisplayTimeBucketIndex(selectedGridColumn, selectedGridRow);
             int depthIndex = DisplayDepthBucketIndex(selectedGridColumn, selectedGridRow);
@@ -2395,6 +2690,13 @@ namespace UnityVolumeRendering
             int index = SourceCellIndex(selectedGridColumn, selectedGridRow);
             facetCellPinned[Mathf.Clamp(index, 0, facetCellPinned.Length - 1)] =
                 selectedCellPinned;
+            if (currentAnalysisNode != null)
+            {
+                EnsureNodeGroundStatus(currentAnalysisNode);
+                currentAnalysisNode.pinnedCells[Mathf.Clamp(index, 0,
+                    currentAnalysisNode.pinnedCells.Length - 1)] =
+                    selectedCellPinned;
+            }
             SetStatus(selectedCellPinned
                 ? CellLabel(selectedGridColumn, selectedGridRow) + " pinned to this Grid snapshot."
                 : "Cell pin released; the selection remains active.");
@@ -2464,10 +2766,11 @@ namespace UnityVolumeRendering
                 panelPreGroundRotation = panelCanvas.transform.localRotation;
                 panelPreGroundScale = panelCanvas.transform.localScale;
                 groundDocked = true;
-                // Keep Ground fully inside the Quest/Game view while the anchored
-                // Facet Grid remains visible above it.
-                panelCanvas.transform.localPosition = new Vector3(0.30f, 1.38f, 1.08f);
-                panelCanvas.transform.localScale = Vector3.one * 0.00034f;
+                // Ground is the next workflow stage, so it temporarily replaces the
+                // immutable grid instead of competing with it for space and pointer
+                // hits. Return to Grid restores the snapshot at its anchored dock.
+                panelCanvas.transform.localPosition = PrimaryToolDockPosition;
+                panelCanvas.transform.localScale = Vector3.one * 0.00062f;
                 FacePanelTowardViewer(panelCanvas.transform);
             }
             else if (!active && groundDocked)
@@ -2512,7 +2815,10 @@ namespace UnityVolumeRendering
             {
                 SetGroundAggregateVisible(false);
                 if (currentView != null)
+                {
                     currentView.SetVisible(cubeVisible);
+                    currentView.ApplyOpacity(FieldOpacity);
+                }
             }
             int timeFirst = 0;
             int timeLast = 0;
@@ -2581,7 +2887,7 @@ namespace UnityVolumeRendering
             groundDepthRangePlanes[1].transform.localPosition =
                 new Vector3(0.0f, upperY, 0.0f);
             groundDepthRangeLabel.text =
-                "SELECTED DEPTH  z=" + depthFirst + "–" + depthLast;
+                "Z RANGE  " + depthFirst + "–" + depthLast;
             // Keep the annotation inside the cube and just above the upper cut.
             // This avoids colliding with the analysis panel or floating outside
             // the field when the user views it from an oblique Quest angle.
@@ -2664,20 +2970,20 @@ namespace UnityVolumeRendering
                 Cyan, () => NavigateFromTrail(Stage.Field));
 
             Dictionary<string, Vector2> positions = new Dictionary<string, Vector2>();
-            int firstVisible = Mathf.Max(0, analysisNodes.Count - 6);
+            List<AnalysisNodeState> visibleNodes = VisibleTrailNodes();
             Dictionary<int, int> nodesAtDepth = new Dictionary<int, int>();
-            for (int index = firstVisible; index < analysisNodes.Count; index++)
+            for (int index = 0; index < visibleNodes.Count; index++)
             {
-                AnalysisNodeState node = analysisNodes[index];
+                AnalysisNodeState node = visibleNodes[index];
                 int depth = Mathf.Clamp(AnalysisNodeDepth(node), 1, 3);
                 nodesAtDepth[depth] = nodesAtDepth.TryGetValue(depth, out int count)
                     ? count + 1
                     : 1;
             }
             Dictionary<int, int> placedAtDepth = new Dictionary<int, int>();
-            for (int index = firstVisible; index < analysisNodes.Count; index++)
+            for (int index = 0; index < visibleNodes.Count; index++)
             {
-                AnalysisNodeState node = analysisNodes[index];
+                AnalysisNodeState node = visibleNodes[index];
                 int depth = Mathf.Clamp(AnalysisNodeDepth(node), 1, 3);
                 int lane = placedAtDepth.TryGetValue(depth, out int placed)
                     ? placed
@@ -2690,9 +2996,9 @@ namespace UnityVolumeRendering
                 Vector2 nodePosition = new Vector2(-315 + depth * 225, y);
                 positions[node.nodeId] = nodePosition;
             }
-            for (int index = firstVisible; index < analysisNodes.Count; index++)
+            for (int index = 0; index < visibleNodes.Count; index++)
             {
-                AnalysisNodeState node = analysisNodes[index];
+                AnalysisNodeState node = visibleNodes[index];
                 Vector2 nodePosition = positions[node.nodeId];
                 Vector2 parentPosition = rootPosition;
                 if (!string.IsNullOrEmpty(node.parentNodeId) &&
@@ -2704,11 +3010,13 @@ namespace UnityVolumeRendering
                     node == currentAnalysisNode ? Green : OperationColor(node.bornFrom);
                 AnalysisNodeState selectedNode = node;
                 CreateTrailNode(trailContent, node.title,
-                    node.nodeId + "  /  " + node.subtitle, nodePosition, accent,
+                    TrailNodeSubtitle(node), nodePosition, accent,
                     () => NavigateToAnalysisNode(selectedNode));
                 if (IsLeafNode(node.nodeId))
                 {
-                    CreateButton(trailContent, "DELETE",
+                    bool confirmingDelete = pendingDeleteNodeId == node.nodeId;
+                    CreateButton(trailContent,
+                        confirmingDelete ? "CONFIRM" : "DELETE",
                         nodePosition + new Vector2(62, -62), new Vector2(92, 26),
                         Danger, () => DeleteAnalysisLeaf(selectedNode));
                 }
@@ -2723,10 +3031,98 @@ namespace UnityVolumeRendering
                         OperationLabel(analysisNodes[analysisNodes.Count - 1].bornFrom),
                 14, FontStyle.Bold, new Vector2(0, -190), new Vector2(820, 28),
                 TextAnchor.MiddleLeft, inspected ? Green : boundarySuspect ? Amber : Muted);
-            CreateButton(trailContent, "Arrange Workspace", new Vector2(-190, -245),
+            CreateText(trailContent, RecentTrailEventSummary(),
+                11, FontStyle.Bold, new Vector2(0, -226),
+                new Vector2(820, 40), TextAnchor.MiddleLeft, Purple);
+            CreateButton(trailContent, "Arrange Workspace", new Vector2(-190, -286),
                 new Vector2(330, 56), Cyan, ArrangeWorkspace);
-            CreateButton(trailContent, "Close", new Vector2(230, -245),
+            CreateButton(trailContent, "Close", new Vector2(230, -286),
                 new Vector2(220, 56), Card, ToggleTrailPanel);
+        }
+
+        private string RecentTrailEventSummary()
+        {
+            if (trailEvents.Count == 0)
+                return "EVENT LOG  /  Ground, inspection and boundary edits will appear here.";
+            int start = Mathf.Max(0, trailEvents.Count - 3);
+            List<string> labels = new List<string>();
+            for (int index = start; index < trailEvents.Count; index++)
+            {
+                TrailEventState item = trailEvents[index];
+                labels.Add("#" + item.sequence + " " + item.nodeId + " " +
+                    item.kind + "  " + item.detail);
+            }
+            return "EVENT LOG  /  " + string.Join("   >   ", labels.ToArray());
+        }
+
+        private void RecordTrailEvent(string kind, string detail,
+            AnalysisNodeState node = null)
+        {
+            AnalysisNodeState owner = node ?? currentAnalysisNode;
+            if (owner == null)
+                return;
+            trailEvents.Add(new TrailEventState
+            {
+                sequence = nextTrailEventSequence++,
+                nodeId = owner.nodeId,
+                kind = kind,
+                detail = detail
+            });
+            if (trailEvents.Count > 48)
+                trailEvents.RemoveAt(0);
+            if (trailCanvas != null && trailCanvas.gameObject.activeSelf)
+                BuildTrailPanel();
+        }
+
+        private List<AnalysisNodeState> VisibleTrailNodes()
+        {
+            const int recentNodeCount = 6;
+            HashSet<string> visibleIds = new HashSet<string>();
+            int recentStart = Mathf.Max(0, analysisNodes.Count - recentNodeCount);
+            for (int index = recentStart; index < analysisNodes.Count; index++)
+            {
+                visibleIds.Add(analysisNodes[index].nodeId);
+                AnalysisNodeState ancestor = FindAnalysisNode(
+                    analysisNodes[index].parentNodeId);
+                int ancestorGuard = 0;
+                while (ancestor != null && ancestorGuard++ <= analysisNodes.Count)
+                {
+                    visibleIds.Add(ancestor.nodeId);
+                    ancestor = FindAnalysisNode(ancestor.parentNodeId);
+                }
+            }
+
+            AnalysisNodeState cursor = currentAnalysisNode ??
+                (analysisNodes.Count > 0 ? analysisNodes[analysisNodes.Count - 1] : null);
+            int guard = 0;
+            while (cursor != null && guard++ <= analysisNodes.Count)
+            {
+                visibleIds.Add(cursor.nodeId);
+                cursor = FindAnalysisNode(cursor.parentNodeId);
+            }
+
+            List<AnalysisNodeState> result = new List<AnalysisNodeState>();
+            for (int index = 0; index < analysisNodes.Count; index++)
+                if (visibleIds.Contains(analysisNodes[index].nodeId))
+                    result.Add(analysisNodes[index]);
+            return result;
+        }
+
+        private string TrailNodeSubtitle(AnalysisNodeState node)
+        {
+            string parent = string.IsNullOrWhiteSpace(node.parentNodeId)
+                ? "FIELD"
+                : node.parentNodeId;
+            string state = node.stale ? "STALE" :
+                node.boundarySuspect ? "SUSPECT" :
+                node.inspected ? "VERIFIED" :
+                node.pinned ? "PINNED" : "READY";
+            string digestState = node.digestPending ? "  /  DIGEST..." :
+                node.digest != null ? "  /  DIGEST READY" :
+                !string.IsNullOrWhiteSpace(node.digestError)
+                    ? "  /  DIGEST FALLBACK" : string.Empty;
+            return node.nodeId + "  /  " + OperationLabel(node.bornFrom) +
+                "\nFROM " + parent + "  /  " + state + digestState;
         }
 
         private static string OperationLabel(DraftOperation operation)
@@ -2797,10 +3193,10 @@ namespace UnityVolumeRendering
             Outline outline = nodeObject.AddComponent<Outline>();
             outline.effectColor = accent;
             outline.effectDistance = new Vector2(3, -3);
-            CreateText(node, title, 17, FontStyle.Bold, new Vector2(0, 16),
+            CreateText(node, title, 16, FontStyle.Bold, new Vector2(0, 20),
                 new Vector2(200, 30), TextAnchor.MiddleCenter, Ink);
-            CreateText(node, subtitle, 13, FontStyle.Bold, new Vector2(0, -21),
-                new Vector2(200, 22), TextAnchor.MiddleCenter, accent);
+            CreateText(node, subtitle, 10, FontStyle.Bold, new Vector2(0, -22),
+                new Vector2(204, 44), TextAnchor.MiddleCenter, accent);
             BoxCollider collider = nodeObject.AddComponent<BoxCollider>();
             collider.isTrigger = true;
             collider.size = new Vector3(230, 104, 12);
@@ -2988,6 +3384,11 @@ namespace UnityVolumeRendering
                 draftOperation == DraftOperation.None)
             {
                 OpenInitialAuthorBoundary();
+                return;
+            }
+            if (next == Stage.Result && s4dGridImage == null)
+            {
+                SetStatus("Finding is available after a Full Matrix is committed.");
                 return;
             }
             if (next != Stage.Analyze && next != Stage.Result)
@@ -3376,8 +3777,10 @@ namespace UnityVolumeRendering
                     "Materializing immutable snapshot",
                     21, FontStyle.Bold, new Vector2(0, 70), new Vector2(920, 34),
                     TextAnchor.MiddleCenter, Ink);
-                int progressColumns = Mathf.Clamp(activeGridColumns, 1, 3);
-                int progressRows = Mathf.Clamp(activeGridRows, 1, 3);
+                int progressColumns = Mathf.Clamp(activeGridColumns, 1,
+                    MaxFacetAxisBuckets);
+                int progressRows = Mathf.Clamp(activeGridRows, 1,
+                    MaxFacetAxisBuckets);
                 CreateWireGrid(panelContent, new Vector2(0, -52), new Vector2(720, 220),
                     progressColumns, progressRows, Muted);
                 for (int row = 0; row < progressRows; row++)
@@ -3388,13 +3791,15 @@ namespace UnityVolumeRendering
                         CreateText(panelContent,
                             (cellNumber + 1) / (float)cellCount <= progress
                                 ? "READY" : "COMPUTING",
-                            12, FontStyle.Bold,
+                            Mathf.Clamp(18 - progressColumns, 9, 12),
+                            FontStyle.Bold,
                             new Vector2(
                                 progressColumns == 1 ? 0 :
-                                    -240 + column * (480.0f / (progressColumns - 1)),
+                                    -310 + column * (620.0f / (progressColumns - 1)),
                                 progressRows == 1 ? -52 :
                                     16 - row * (146.0f / (progressRows - 1))),
-                            new Vector2(180, 20), TextAnchor.MiddleCenter,
+                            new Vector2(680.0f / progressColumns, 20),
+                            TextAnchor.MiddleCenter,
                             (cellNumber + 1) / (float)cellCount <= progress
                                 ? Green : Amber);
                     }
@@ -3458,7 +3863,7 @@ namespace UnityVolumeRendering
             if (!cubeVisible)
                 ToggleDataVisibility();
             if (facetGridCanvas != null)
-                facetGridCanvas.gameObject.SetActive(true);
+                facetGridCanvas.gameObject.SetActive(false);
             if (panelCanvas != null)
                 ShowPrimaryTool(panelCanvas);
             SetGroundDock(true);
@@ -3509,7 +3914,7 @@ namespace UnityVolumeRendering
                 TextAnchor.MiddleLeft, groundMode == GroundMode.Aggregate ? Green : TimeColor);
             CreateText(panelContent,
                 groundMode == GroundMode.Aggregate
-                    ? "The selected MatPlot cell is placed on the representative slab; the full T×Z footprint is highlighted in the Cube."
+                    ? "The selected MatPlot cell is placed on the representative slab; the full Time x Depth footprint is highlighted in the Cube."
                     : "The orange cursor advances only through source frames inside this bucket.",
                 14, FontStyle.Normal, new Vector2(-105, 10), new Vector2(255, 66),
                 TextAnchor.MiddleLeft, Ink);
@@ -3547,31 +3952,309 @@ namespace UnityVolumeRendering
 
         private void BuildResultStage()
         {
-            CreateText(panelContent, "INSPECTION RECORDED", 27, FontStyle.Bold,
-                new Vector2(0, 206), new Vector2(1030, 38), TextAnchor.MiddleLeft, Ink);
-            CreateText(panelContent,
-                inspected ? "Inspected - Boundary accepted" : "Inspected - Boundary suspect",
-                25, FontStyle.Bold, new Vector2(0, 142), new Vector2(950, 44),
-                TextAnchor.MiddleCenter, inspected ? Green : Amber);
-            CreatePanelCard(panelContent, new Vector2(0, 20), new Vector2(820, 150),
-                inspected ? Green : Amber);
-            CreateText(panelContent,
-                "Snapshot 01\n" + CellLabel(selectedGridColumn, selectedGridRow) +
-                "\nBucket versions: Time v1 / Depth v1\nRecord remains attached to this immutable snapshot.",
-                17, FontStyle.Normal, new Vector2(0, 20), new Vector2(740, 112),
+            FindDigestExtremes(out int minimumIndex, out int maximumIndex,
+                out int widestIndex);
+            int columnPageCount = Mathf.Max(1,
+                Mathf.CeilToInt(activeGridColumns / 3.0f));
+            int rowPageCount = Mathf.Max(1,
+                Mathf.CeilToInt(activeGridRows / 3.0f));
+            digestColumnPage = Mathf.Clamp(digestColumnPage, 0,
+                columnPageCount - 1);
+            digestRowPage = Mathf.Clamp(digestRowPage, 0,
+                rowPageCount - 1);
+            CreateText(panelContent, "GRID DIGEST  /  FINDING", 26, FontStyle.Bold,
+                new Vector2(0, 214), new Vector2(1030, 36),
                 TextAnchor.MiddleLeft, Ink);
-            CreateButton(panelContent, "Back to Ground", new Vector2(-260, -126),
-                new Vector2(320, 54), Card, () => Navigate(Stage.Analyze));
-            CreateButton(panelContent, "Back to Grid", new Vector2(90, -126),
-                new Vector2(320, 54), Cyan, ReturnToFacetGrid);
-            CreateButton(panelContent, "Open SlabTrail", new Vector2(350, -126),
-                new Vector2(260, 54), Purple, ToggleTrailPanel);
             CreateText(panelContent,
-                gridStale
-                    ? "A boundary has changed; this historical record is preserved, but the current badge is now Previously inspected."
-                    : "Changing a dependent boundary will preserve this history and invalidate the current inspection badge.",
-                14, FontStyle.Normal, new Vector2(0, -205), new Vector2(960, 52),
-                TextAnchor.MiddleCenter, gridStale ? Amber : Muted);
+                (activeGridColumns * activeGridRows) +
+                " independent MatPlot panels with one shared encoding  /  " +
+                IntentDisplayLabel(),
+                13, FontStyle.Bold, new Vector2(-170, 184),
+                new Vector2(690, 24),
+                TextAnchor.MiddleLeft, Muted);
+            if (columnPageCount > 1 || rowPageCount > 1)
+            {
+                CreateButton(panelContent, "PREV PAGE",
+                    new Vector2(315, 184), new Vector2(145, 30), Card,
+                    () => ChangeDigestPage(-1));
+                CreateButton(panelContent, "NEXT PAGE",
+                    new Vector2(475, 184), new Vector2(145, 30), Cyan,
+                    () => ChangeDigestPage(1));
+            }
+
+            CreatePanelCard(panelContent, new Vector2(-242, 12),
+                new Vector2(570, 318), Cyan);
+            CreateText(panelContent,
+                "TIME COLUMNS  x  DEPTH ROWS  /  PAGE " +
+                (digestColumnPage + 1) + " of " + columnPageCount,
+                12,
+                FontStyle.Bold, new Vector2(-242, 145), new Vector2(530, 22),
+                TextAnchor.MiddleLeft, Cyan);
+            float cellWidth = 170.0f;
+            float cellHeight = 78.0f;
+            for (int localRow = 0; localRow < 3; localRow++)
+            {
+                int row = digestRowPage * 3 + localRow;
+                if (row >= activeGridRows)
+                    continue;
+                for (int localColumn = 0; localColumn < 3; localColumn++)
+                {
+                    int column = digestColumnPage * 3 + localColumn;
+                    if (column >= activeGridColumns)
+                        continue;
+                    int selectedColumn = column;
+                    int selectedRow = row;
+                    int sourceIndex = SourceCellIndex(column, row);
+                    string tag = DigestTaskTag(sourceIndex, minimumIndex,
+                        maximumIndex, widestIndex);
+                    Color accent = DigestTaskColor(sourceIndex, minimumIndex,
+                        maximumIndex, widestIndex);
+                    Vector2 cellPosition = new Vector2(
+                        -412 + localColumn * cellWidth,
+                        91 - localRow * cellHeight);
+                    CreateButton(panelContent, string.Empty, cellPosition,
+                        new Vector2(cellWidth - 10, cellHeight - 10), accent,
+                        () => SelectDigestCell(selectedColumn, selectedRow));
+                    CreateText(panelContent,
+                        CellLabel(column, row).ToUpperInvariant(),
+                        11, FontStyle.Bold, cellPosition + new Vector2(0, 14),
+                        new Vector2(cellWidth - 28, 22),
+                        TextAnchor.MiddleLeft, Ink).raycastTarget = false;
+                    CreateText(panelContent,
+                        "MEAN " + matrixMeans[sourceIndex].ToString("0.##") +
+                        "   " + tag,
+                        10, FontStyle.Bold, cellPosition + new Vector2(0, -13),
+                        new Vector2(cellWidth - 28, 20),
+                        TextAnchor.MiddleLeft, accent).raycastTarget = false;
+                }
+            }
+
+            int selectedIndex = SourceCellIndex(selectedGridColumn, selectedGridRow);
+            CreatePanelCard(panelContent, new Vector2(360, 48),
+                new Vector2(360, 246), Purple);
+            CreateText(panelContent, "SELECTED CELL", 13, FontStyle.Bold,
+                new Vector2(360, 146), new Vector2(314, 22),
+                TextAnchor.MiddleLeft, Purple);
+            CreateText(panelContent,
+                CellLabel(selectedGridColumn, selectedGridRow).ToUpperInvariant(),
+                18, FontStyle.Bold, new Vector2(360, 111),
+                new Vector2(314, 30), TextAnchor.MiddleLeft, Ink);
+            CreateText(panelContent,
+                "minimum   " + matrixMinimums[selectedIndex].ToString("0.##") +
+                "\nmean       " + matrixMeans[selectedIndex].ToString("0.##") +
+                "\nmaximum   " + matrixMaximums[selectedIndex].ToString("0.##"),
+                15, FontStyle.Bold, new Vector2(360, 47),
+                new Vector2(314, 86), TextAnchor.UpperLeft, Ink);
+            CreateText(panelContent,
+                facetCellStale[selectedIndex] ? "STALE / RE-MATERIALIZE" :
+                facetCellBoundarySuspect[selectedIndex] ? "BOUNDARY SUSPECT" :
+                facetCellInspected[selectedIndex] ? "BOUNDARY VERIFIED" :
+                DigestTaskTag(selectedIndex, minimumIndex, maximumIndex, widestIndex),
+                12, FontStyle.Bold, new Vector2(360, -22),
+                new Vector2(314, 22), TextAnchor.MiddleLeft,
+                DigestTaskColor(selectedIndex, minimumIndex, maximumIndex,
+                    widestIndex));
+            CreateButton(panelContent, "GROUND SELECTED",
+                new Vector2(360, -55), new Vector2(314, 42), Green,
+                () =>
+                {
+                    gridCellSelected = true;
+                    SelectS4DGridCell(selectedGridColumn, selectedGridRow);
+                });
+
+            CreatePanelCard(panelContent, new Vector2(360, -132),
+                new Vector2(360, 94), Amber);
+            CreateText(panelContent, ActiveDigestHeadline(), 11,
+                FontStyle.Bold, new Vector2(360, -105),
+                new Vector2(314, 20), TextAnchor.MiddleLeft,
+                currentDigest != null ? Green :
+                digestRunning ? Cyan : Amber);
+            CreateText(panelContent,
+                ActiveDigestSummary(minimumIndex, maximumIndex, widestIndex),
+                10, FontStyle.Normal, new Vector2(360, -142),
+                new Vector2(314, 52), TextAnchor.UpperLeft, Ink);
+
+            CreateButton(panelContent, "BACK TO GRID", new Vector2(-315, -207),
+                new Vector2(260, 46), Cyan, ReturnToFacetGrid);
+            CreateButton(panelContent, "SLABTRAIL", new Vector2(-30, -207),
+                new Vector2(260, 46), Purple, ToggleTrailPanel);
+            CreateButton(panelContent, "GROUND", new Vector2(255, -207),
+                new Vector2(260, 46), Card, () => Navigate(Stage.Analyze));
+        }
+
+        private string ActiveDigestHeadline()
+        {
+            if (currentDigest != null &&
+                !string.IsNullOrWhiteSpace(currentDigest.headline))
+                return currentDigest.headline + "  /  EVIDENCE SNAPSHOT";
+            if (digestRunning)
+                return "GENERATING GRID DIGEST...";
+            if (!string.IsNullOrWhiteSpace(digestError))
+                return "DETERMINISTIC FALLBACK  /  DIGEST SERVICE ERROR";
+            return "DETERMINISTIC GRID COMPARISON";
+        }
+
+        private string ActiveDigestSummary(int minimumIndex, int maximumIndex,
+            int widestIndex)
+        {
+            if (currentDigest != null &&
+                !string.IsNullOrWhiteSpace(currentDigest.summary))
+                return HumanizeDigestCellIds(currentDigest.summary);
+            string fallback = DigestComparativeSummary(minimumIndex,
+                maximumIndex, widestIndex);
+            if (digestRunning)
+                return fallback + "\nSnapshot statistics remain visible while the " +
+                    "asynchronous Digest is prepared.";
+            if (!string.IsNullOrWhiteSpace(digestError))
+                return fallback + "\nThe comparison remains evidence-only.";
+            return fallback;
+        }
+
+        private string HumanizeDigestCellIds(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value) ||
+                activeTimeBuckets == null || activeDepthBuckets == null)
+                return value;
+            string result = value;
+            for (int time = 0; time < activeTimeBuckets.Length; time++)
+            {
+                for (int depth = 0; depth < activeDepthBuckets.Length; depth++)
+                {
+                    string cellId = activeTimeBuckets[time].id + "__" +
+                        activeDepthBuckets[depth].id;
+                    string label = activeTimeBuckets[time].label + " / " +
+                        activeDepthBuckets[depth].label;
+                    result = result.Replace(cellId, label);
+                }
+            }
+            return result;
+        }
+
+        private void SelectDigestCell(int column, int row)
+        {
+            selectedGridColumn = Mathf.Clamp(column, 0,
+                Mathf.Max(0, activeGridColumns - 1));
+            selectedGridRow = Mathf.Clamp(row, 0,
+                Mathf.Max(0, activeGridRows - 1));
+            gridCellSelected = true;
+            int sourceIndex = SourceCellIndex(selectedGridColumn, selectedGridRow);
+            selectedCellPinned = facetCellPinned[Mathf.Clamp(sourceIndex, 0,
+                facetCellPinned.Length - 1)];
+            BuildStage();
+            if (facetGridCanvas != null && facetGridCanvas.gameObject.activeSelf)
+                BuildFacetGridPanel();
+        }
+
+        private void ChangeDigestPage(int direction)
+        {
+            int columnPageCount = Mathf.Max(1,
+                Mathf.CeilToInt(activeGridColumns / 3.0f));
+            int rowPageCount = Mathf.Max(1,
+                Mathf.CeilToInt(activeGridRows / 3.0f));
+            int flatPage = digestRowPage * columnPageCount +
+                digestColumnPage;
+            int pageCount = columnPageCount * rowPageCount;
+            flatPage = (flatPage + direction + pageCount) % pageCount;
+            digestColumnPage = flatPage % columnPageCount;
+            digestRowPage = flatPage / columnPageCount;
+            BuildStage();
+        }
+
+        private void FocusDigestPageOnSelection()
+        {
+            digestColumnPage = Mathf.Max(0, selectedGridColumn / 3);
+            digestRowPage = Mathf.Max(0, selectedGridRow / 3);
+        }
+
+        private void FindDigestExtremes(out int minimumIndex,
+            out int maximumIndex, out int widestIndex)
+        {
+            minimumIndex = 0;
+            maximumIndex = 0;
+            widestIndex = 0;
+            float widestRange = float.MinValue;
+            int timeCount = Mathf.Max(1,
+                activeTimeBuckets != null ? activeTimeBuckets.Length : 3);
+            int depthCount = Mathf.Max(1,
+                activeDepthBuckets != null ? activeDepthBuckets.Length : 3);
+            int activeCellCount = Mathf.Clamp(timeCount * depthCount, 1,
+                matrixMeans.Length);
+            for (int index = 0; index < activeCellCount; index++)
+            {
+                if (matrixMeans[index] < matrixMeans[minimumIndex])
+                    minimumIndex = index;
+                if (matrixMeans[index] > matrixMeans[maximumIndex])
+                    maximumIndex = index;
+                float range = matrixMaximums[index] - matrixMinimums[index];
+                if (range > widestRange)
+                {
+                    widestRange = range;
+                    widestIndex = index;
+                }
+            }
+        }
+
+        private string DigestTaskTag(int sourceIndex, int minimumIndex,
+            int maximumIndex, int widestIndex)
+        {
+            sourceIndex = Mathf.Clamp(sourceIndex, 0, facetCellStale.Length - 1);
+            if (facetCellStale[sourceIndex])
+                return "STALE";
+            if (facetCellBoundarySuspect[sourceIndex])
+                return "SUSPECT";
+            if (facetCellInspected[sourceIndex])
+                return "VERIFIED";
+            string task = (intentTask ?? string.Empty).ToLowerInvariant();
+            if (task.Contains("anomal") && sourceIndex == widestIndex)
+                return "ANOMALY";
+            if (task.Contains("range"))
+            {
+                if (sourceIndex == maximumIndex)
+                    return "HIGHEST";
+                if (sourceIndex == minimumIndex)
+                    return "LOWEST";
+            }
+            return sourceIndex == maximumIndex ? "HIGH" :
+                sourceIndex == minimumIndex ? "LOW" : "COMPARED";
+        }
+
+        private Color DigestTaskColor(int sourceIndex, int minimumIndex,
+            int maximumIndex, int widestIndex)
+        {
+            sourceIndex = Mathf.Clamp(sourceIndex, 0, facetCellStale.Length - 1);
+            if (facetCellStale[sourceIndex] ||
+                facetCellBoundarySuspect[sourceIndex])
+                return Amber;
+            if (facetCellInspected[sourceIndex])
+                return Green;
+            string task = (intentTask ?? string.Empty).ToLowerInvariant();
+            if (task.Contains("anomal") && sourceIndex == widestIndex)
+                return Purple;
+            if (sourceIndex == maximumIndex)
+                return TimeColor;
+            if (sourceIndex == minimumIndex)
+                return DepthColor;
+            return Card;
+        }
+
+        private string DigestComparativeSummary(int minimumIndex,
+            int maximumIndex, int widestIndex)
+        {
+            return "Highest mean: " + DigestSourceCellLabel(maximumIndex) +
+                "; lowest: " + DigestSourceCellLabel(minimumIndex) + ".\n" +
+                "Widest range: " + DigestSourceCellLabel(widestIndex) +
+                "; all cells use the same scale.";
+        }
+
+        private string DigestSourceCellLabel(int sourceIndex)
+        {
+            int sourceColumns = Mathf.Max(1,
+                activeTimeBuckets != null ? activeTimeBuckets.Length : 3);
+            int timeIndex = Mathf.Clamp(sourceIndex % sourceColumns, 0, 2);
+            int depthIndex = Mathf.Clamp(sourceIndex / sourceColumns, 0, 2);
+            int column = activeGridTransposed ? depthIndex : timeIndex;
+            int row = activeGridTransposed ? timeIndex : depthIndex;
+            return CellLabel(column, row);
         }
 
         private void CreatePanelCard(RectTransform parent, Vector2 position, Vector2 size, Color accent)
@@ -3715,26 +4398,36 @@ namespace UnityVolumeRendering
             }
             int selectedTimeCount = CountSelectedTicks(selectedTimeTicks);
             int selectedDepthCount = CountSelectedTicks(selectedDepthTicks);
+            int expectedTimeCount = DraftBucketCount(0);
+            int expectedDepthCount = DraftBucketCount(1);
             if ((draftOperation == DraftOperation.None ||
-                 draftOperation == DraftOperation.Pivot) &&
-                ((roles[0] == DimensionRole.Faceted && selectedTimeCount != 3) ||
-                 (roles[1] == DimensionRole.Faceted && selectedDepthCount != 3)))
+                  draftOperation == DraftOperation.Pivot) &&
+                ((roles[0] == DimensionRole.Faceted &&
+                    selectedTimeCount != expectedTimeCount) ||
+                 (roles[1] == DimensionRole.Faceted &&
+                    selectedDepthCount != expectedDepthCount)))
             {
-                SetStatus("Phase 1 uses a 3 x 3 comparison. Select three Time buckets and three Depth buckets.");
+                SetStatus("Select every active tick-block on each Faceted dimension before generating the comparison.");
                 return;
             }
             if (draftOperation == DraftOperation.Drill &&
                 ((roles[0] != DimensionRole.Faceted || selectedTimeCount == 0) &&
                  (roles[1] != DimensionRole.Faceted || selectedDepthCount == 0)))
             {
-                SetStatus("Drill needs at least one selected tick-block on a Faceted dimension.");
+                SetStatus("Drill needs one or more parent tick-blocks on one Faceted dimension.");
                 return;
             }
             if (draftOperation == DraftOperation.RollUp &&
-                !((roles[0] == DimensionRole.Faceted && selectedTimeCount >= 2) ||
-                  (roles[1] == DimensionRole.Faceted && selectedDepthCount >= 2)))
+                !((draftTargetDimension == 0 &&
+                    roles[0] == DimensionRole.Faceted &&
+                    RollupGroupsAreValid(timeRollupGroups,
+                        expectedTimeCount)) ||
+                  (draftTargetDimension == 1 &&
+                    roles[1] == DimensionRole.Faceted &&
+                    RollupGroupsAreValid(depthRollupGroups,
+                        expectedDepthCount))))
             {
-                SetStatus("Roll-up needs two or more selected tick-blocks on one Faceted dimension.");
+                SetStatus("Every Roll-up group needs two or more adjacent tick-blocks.");
                 return;
             }
             gridCellSelected = false;
@@ -3749,6 +4442,7 @@ namespace UnityVolumeRendering
             BuildMatrixBucketSelections();
             if (slabPreviewCanvas != null)
             {
+                slabPreviewCanvas.transform.localPosition = SlabPreviewDockPosition;
                 slabPreviewCanvas.gameObject.SetActive(true);
                 BuildSlabPreviewPanel();
             }
@@ -3794,44 +4488,173 @@ namespace UnityVolumeRendering
             return count;
         }
 
+        private static bool RollupGroupsAreValid(int[] groups, int count)
+        {
+            if (groups == null || count <= 0)
+                return false;
+            bool foundGroup = false;
+            for (int group = 1; group <= 3; group++)
+            {
+                int first = -1;
+                int last = -1;
+                int groupCount = 0;
+                for (int index = 0; index < count && index < groups.Length;
+                    index++)
+                {
+                    if (groups[index] != group)
+                        continue;
+                    if (first < 0)
+                        first = index;
+                    last = index;
+                    groupCount++;
+                }
+                if (groupCount == 0)
+                    continue;
+                foundGroup = true;
+                if (groupCount < 2 || last - first + 1 != groupCount)
+                    return false;
+            }
+            return foundGroup;
+        }
+
         private void BuildDraftTickBlockControls()
         {
             bool drill = draftOperation == DraftOperation.Drill;
             Color accent = drill ? TimeColor : Green;
-            CreatePanelCard(panelContent, new Vector2(0, -91), new Vector2(1010, 126), accent);
+            CreatePanelCard(panelContent, new Vector2(0, -91),
+                new Vector2(1010, 150), accent);
             CreateText(panelContent,
-                drill ? "SELECT FACETED TICK-BLOCKS TO EXPAND" :
-                    "SELECT ADJACENT TICK-BLOCKS TO MERGE",
-                13, FontStyle.Bold, new Vector2(-305, -47), new Vector2(390, 22),
+                drill ? "SELECT ONE OR MORE PARENT TICK-BLOCKS" :
+                    "ASSIGN ADJACENT BLOCKS TO ROLL-UP GROUPS",
+                13, FontStyle.Bold, new Vector2(-310, -39),
+                new Vector2(390, 22),
                 TextAnchor.MiddleLeft, accent);
-            CreateText(panelContent, "TIME", 12, FontStyle.Bold,
-                new Vector2(-430, -84), new Vector2(80, 20), TextAnchor.MiddleLeft, TimeColor);
-            CreateTrackPreview(panelContent, new Vector2(-310, -84), TimeColor,
-                new[] { "before", "during", "after" }, 0);
-            CreateText(panelContent, "DEPTH", 12, FontStyle.Bold,
-                new Vector2(45, -84), new Vector2(80, 20), TextAnchor.MiddleLeft, DepthColor);
-            CreateTrackPreview(panelContent, new Vector2(145, -84), DepthColor,
-                new[] { "surface", "middle", "deep" }, 1);
-            CreateText(panelContent,
-                drill
-                    ? "Selected coarse buckets will be replaced by their explicit child ranges."
-                    : "Selected buckets form one union group; labels are generated automatically.",
-                11, FontStyle.Normal, new Vector2(0, -132), new Vector2(940, 20),
-                TextAnchor.MiddleCenter, Muted);
+            CreateButton(panelContent, "TIME", new Vector2(185, -39),
+                new Vector2(150, 28),
+                draftTargetDimension == 0 ? TimeColor : Card,
+                () => SetDraftTargetDimension(0));
+            CreateButton(panelContent, "DEPTH", new Vector2(355, -39),
+                new Vector2(150, 28),
+                draftTargetDimension == 1 ? DepthColor : Card,
+                () => SetDraftTargetDimension(1));
+            CreateTrackPreview(panelContent, new Vector2(0, -83),
+                draftTargetDimension);
+            if (drill)
+            {
+                CreateText(panelContent,
+                    "Selected parents expand into three children each; unselected buckets remain unchanged.",
+                    10, FontStyle.Normal, new Vector2(0, -132),
+                    new Vector2(930, 20), TextAnchor.MiddleCenter, Muted);
+            }
+            else
+            {
+                CreateText(panelContent, "ACTIVE GROUP", 10, FontStyle.Bold,
+                    new Vector2(-330, -132), new Vector2(150, 20),
+                    TextAnchor.MiddleLeft, Muted);
+                CreateButton(panelContent, "GROUP 1", new Vector2(-105, -132),
+                    new Vector2(130, 26),
+                    activeRollupGroup == 1 ? Green : Card,
+                    () => SelectRollupGroup(1));
+                CreateButton(panelContent, "GROUP 2", new Vector2(45, -132),
+                    new Vector2(130, 26),
+                    activeRollupGroup == 2 ? Purple : Card,
+                    () => SelectRollupGroup(2));
+                CreateButton(panelContent, "GROUP 3", new Vector2(195, -132),
+                    new Vector2(130, 26),
+                    activeRollupGroup == 3 ? Amber : Card,
+                    () => SelectRollupGroup(3));
+                CreateButton(panelContent, "ERASE", new Vector2(345, -132),
+                    new Vector2(130, 26),
+                    activeRollupGroup == 0 ? Danger : Card,
+                    () => SelectRollupGroup(0));
+            }
         }
 
-        private void CreateTrackPreview(RectTransform parent, Vector2 position, Color color,
-            string[] labels, int dimension)
+        private void CreateTrackPreview(RectTransform parent, Vector2 position,
+            int dimension)
         {
-            for (int i = 0; i < labels.Length; i++)
+            S4DIndexBucketRequest[] buckets = DraftSourceBuckets(dimension);
+            int count = DraftBucketCount(dimension);
+            float width = Mathf.Min(104, 900.0f / count - 6);
+            float step = width + 6;
+            float start = -(count - 1) * step * 0.5f;
+            bool[] selected = dimension == 0
+                ? selectedTimeTicks : selectedDepthTicks;
+            int[] groups = dimension == 0
+                ? timeRollupGroups : depthRollupGroups;
+            Color dimensionColor = dimension == 0 ? TimeColor : DepthColor;
+            for (int index = 0; index < count; index++)
             {
-                int tick = i;
-                bool selected = dimension == 0 ? selectedTimeTicks[i] : selectedDepthTicks[i];
-                CreateButton(parent, labels[i], position + new Vector2(i * 92, 0),
-                    new Vector2(84, 28),
-                    selected ? color : new Color(color.r, color.g, color.b, 0.42f),
+                int tick = index;
+                string label = buckets != null && index < buckets.Length &&
+                    !string.IsNullOrWhiteSpace(buckets[index].label)
+                        ? buckets[index].label
+                        : "bucket " + (index + 1);
+                Color color = draftOperation == DraftOperation.RollUp &&
+                    groups[index] > 0
+                        ? RollupGroupColor(groups[index])
+                        : selected[index] ? dimensionColor : Card;
+                string prefix = draftOperation == DraftOperation.RollUp &&
+                    groups[index] > 0 ? "G" + groups[index] + "  " : string.Empty;
+                CreateButton(parent, prefix + label,
+                    position + new Vector2(start + index * step, 0),
+                    new Vector2(width, 30), color,
                     () => ToggleDraftTick(dimension, tick));
             }
+        }
+
+        private static Color RollupGroupColor(int group)
+        {
+            return group == 1 ? Green : group == 2 ? Purple :
+                group == 3 ? Amber : Card;
+        }
+
+        private void SelectRollupGroup(int group)
+        {
+            activeRollupGroup = Mathf.Clamp(group, 0, 3);
+            SetStatus(activeRollupGroup == 0
+                ? "Roll-up erase mode: select a tick-block to remove its group."
+                : "Assign adjacent tick-blocks to Roll-up group " +
+                    activeRollupGroup + ".");
+            BuildStage();
+        }
+
+        private void SetDraftTargetDimension(int dimension)
+        {
+            if (dimension < 0 || dimension > 1 ||
+                roles[dimension] != DimensionRole.Faceted)
+            {
+                SetStatus("Drill and Roll-up are available only on a Faceted dimension.");
+                return;
+            }
+            if (draftTargetDimension == dimension)
+                return;
+            draftTargetDimension = dimension;
+            ClearDraftTickSelections();
+            if (draftOperation == DraftOperation.Drill)
+            {
+                int count = DraftBucketCount(dimension);
+                (dimension == 0 ? selectedTimeTicks : selectedDepthTicks)[
+                    Mathf.Clamp(count / 2, 0, MaxFacetAxisBuckets - 1)] = true;
+            }
+            else if (draftOperation == DraftOperation.RollUp)
+            {
+                int[] groups = dimension == 0
+                    ? timeRollupGroups : depthRollupGroups;
+                bool[] ticks = dimension == 0
+                    ? selectedTimeTicks : selectedDepthTicks;
+                for (int index = 0;
+                    index < Mathf.Min(2, DraftBucketCount(dimension)); index++)
+                {
+                    groups[index] = 1;
+                    ticks[index] = true;
+                }
+            }
+            slabPreviewBuilt = false;
+            intentConfigured = false;
+            SetStatus((dimension == 0 ? "Time" : "Depth") +
+                " selected as the operation target.");
+            BuildStage();
         }
 
         private void CreateBucketSummaryGroup(RectTransform parent, float centerX, float centerY,
@@ -3962,18 +4785,24 @@ namespace UnityVolumeRendering
 
         private void ToggleDraftTick(int dimension, int tick)
         {
-            if (tick < 0 || tick > 2)
+            if (tick < 0 || tick >= DraftBucketCount(dimension) ||
+                dimension != draftTargetDimension)
                 return;
             bool[] ticks = dimension == 0 ? selectedTimeTicks : selectedDepthTicks;
             bool[] otherTicks = dimension == 0 ? selectedDepthTicks : selectedTimeTicks;
-            // Drill and Roll-up operate on one faceted axis per node. Selecting
-            // the other axis switches the target instead of silently letting
-            // Time win because it is evaluated first.
-            if (!ticks[tick] &&
-                (draftOperation == DraftOperation.Drill ||
-                 draftOperation == DraftOperation.RollUp))
-                SetAllTicks(otherTicks, false);
-            ticks[tick] = !ticks[tick];
+            SetAllTicks(otherTicks, false);
+            if (draftOperation == DraftOperation.RollUp)
+            {
+                int[] groups = dimension == 0
+                    ? timeRollupGroups : depthRollupGroups;
+                groups[tick] = groups[tick] == activeRollupGroup
+                    ? 0 : activeRollupGroup;
+                ticks[tick] = groups[tick] > 0;
+            }
+            else
+            {
+                ticks[tick] = !ticks[tick];
+            }
             slabPreviewBuilt = false;
             intentConfigured = false;
             if (slabPreviewCanvas != null)
@@ -3982,8 +4811,13 @@ namespace UnityVolumeRendering
                 intentCanvas.gameObject.SetActive(false);
             string operation = draftOperation == DraftOperation.Drill ? "drill" :
                 draftOperation == DraftOperation.RollUp ? "roll-up" : "selection";
+            string groupSuffix = draftOperation == DraftOperation.RollUp &&
+                ticks[tick] ? " group " +
+                    (dimension == 0 ? timeRollupGroups[tick] :
+                        depthRollupGroups[tick]) : string.Empty;
             SetStatus((ticks[tick] ? "Added to " : "Removed from ") + operation +
-                " draft: " + (dimension == 0 ? "Time" : "Depth") + " tick " + (tick + 1) + ".");
+                groupSuffix + ": " + (dimension == 0 ? "Time" : "Depth") +
+                " tick " + (tick + 1) + ".");
             BuildStage();
         }
 
@@ -4045,9 +4879,11 @@ namespace UnityVolumeRendering
                     outline.effectColor = new Color(accent.r, accent.g, accent.b, 0.52f);
                     outline.effectDistance = new Vector2(1.5f, -1.5f);
 
-                    Texture2D texture = matrixTextures != null && index < matrixTextures.Length
-                        ? matrixTextures[index]
-                        : null;
+                    Texture2D texture = showProgress
+                        ? streamingCellTextures[index]
+                        : matrixTextures != null && index < matrixTextures.Length
+                            ? matrixTextures[index]
+                            : null;
                     if (texture != null)
                     {
                         CreateRawImage(cell, texture, new Vector2(0, -2),
@@ -4088,13 +4924,24 @@ namespace UnityVolumeRendering
         private void CreateMaterializedFacetCells(RectTransform parent, Texture texture,
             Vector2 position, Vector2 size)
         {
-            int columnCount = Mathf.Clamp(activeGridColumns, 1, 3);
-            int rowCount = Mathf.Clamp(activeGridRows, 1, 3);
+            int columnCount = Mathf.Clamp(activeGridColumns, 1,
+                MaxFacetAxisBuckets);
+            int rowCount = Mathf.Clamp(activeGridRows, 1,
+                MaxFacetAxisBuckets);
+            bool layered = facetGridLayered && parent == facetGridContent;
             float cellWidth = size.x / columnCount;
-            float cellHeight = size.y / rowCount;
+            float cellHeight = layered
+                ? Mathf.Min(142.0f, size.y / Mathf.Max(1, rowCount))
+                : size.y / rowCount;
+            int labelFontSize = columnCount > 6 ? 8 :
+                columnCount > 3 ? 9 : 11;
+            int stateFontSize = columnCount > 6 ? 7 :
+                columnCount > 3 ? 8 : 10;
 
             for (int row = 0; row < rowCount; row++)
             {
+                if (layered && row < facetGridPeeledLayers)
+                    continue;
                 for (int column = 0; column < columnCount; column++)
                 {
                     int selectedColumn = column;
@@ -4117,9 +4964,25 @@ namespace UnityVolumeRendering
                     cellObject.transform.SetParent(parent, false);
                     RectTransform cell = cellObject.GetComponent<RectTransform>();
                     cell.sizeDelta = new Vector2(cellWidth - 12, cellHeight - 12);
-                    cell.anchoredPosition = position + new Vector2(
-                        -size.x * 0.5f + cellWidth * (column + 0.5f),
-                        size.y * 0.5f - cellHeight * (row + 0.5f));
+                    if (layered)
+                    {
+                        int visibleLayer = row - facetGridPeeledLayers;
+                        float layerX = visibleLayer * 28.0f;
+                        float layerY = size.y * 0.31f - visibleLayer * 142.0f;
+                        cell.anchoredPosition = position + new Vector2(
+                            -size.x * 0.5f + cellWidth * (column + 0.5f) + layerX,
+                            layerY);
+                        Vector3 local = cell.localPosition;
+                        local.z = visibleLayer * 24.0f;
+                        cell.localPosition = local;
+                        cell.localRotation = Quaternion.Euler(7.0f, -3.0f, 0.0f);
+                    }
+                    else
+                    {
+                        cell.anchoredPosition = position + new Vector2(
+                            -size.x * 0.5f + cellWidth * (column + 0.5f),
+                            size.y * 0.5f - cellHeight * (row + 0.5f));
+                    }
                     Image materializedBackground = cellObject.AddComponent<Image>();
                     materializedBackground.sprite = RoundedUiSprite();
                     materializedBackground.type = Image.Type.Sliced;
@@ -4129,7 +4992,13 @@ namespace UnityVolumeRendering
                     materializedShadow.effectColor = new Color(0.0f, 0.0f, 0.0f, 0.46f);
                     materializedShadow.effectDistance = new Vector2(3, -4);
                     Outline outline = cellObject.AddComponent<Outline>();
-                    Color accent = selected
+                    bool stale = facetCellStale[Mathf.Clamp(
+                        cellSourceIndex, 0, facetCellStale.Length - 1)];
+                    bool suspect = facetCellBoundarySuspect[Mathf.Clamp(
+                        cellSourceIndex, 0, facetCellBoundarySuspect.Length - 1)];
+                    bool verified = facetCellInspected[Mathf.Clamp(
+                        cellSourceIndex, 0, facetCellInspected.Length - 1)];
+                    Color accent = stale || suspect ? Amber : verified ? Green : selected
                         ? (selectedCellPinned ? Amber : Green)
                         : pinned ? Amber : Cyan;
                     outline.effectColor = new Color(accent.r, accent.g, accent.b,
@@ -4137,38 +5006,73 @@ namespace UnityVolumeRendering
                     outline.effectDistance = new Vector2(selected ? 2.5f : 1.5f,
                         selected ? -2.5f : -1.5f);
 
-                    GameObject imageObject = new GameObject("Cell chart", typeof(RectTransform));
-                    imageObject.transform.SetParent(cell, false);
-                    RectTransform imageRect = imageObject.GetComponent<RectTransform>();
-                    imageRect.sizeDelta = new Vector2(cellWidth - 28, cellHeight - 55);
-                    imageRect.anchoredPosition = new Vector2(0, 3);
-                    RawImage image = imageObject.AddComponent<RawImage>();
-                    image.texture = texture;
-                    image.color = Color.white;
-                    image.raycastTarget = false;
-                    int sourceColumns = Mathf.Max(1,
-                        activeTimeBuckets != null ? activeTimeBuckets.Length : 3);
-                    int sourceRows = Mathf.Max(1,
-                        activeDepthBuckets != null ? activeDepthBuckets.Length : 3);
-                    image.uvRect = new Rect(
-                        timeIndex / (float)sourceColumns,
-                        (sourceRows - 1 - depthIndex) / (float)sourceRows,
-                        1.0f / sourceColumns,
-                        1.0f / sourceRows);
+                    Texture2D streamedTexture = texture == null &&
+                        cellSourceIndex >= 0 &&
+                        cellSourceIndex < streamingCellTextures.Length
+                            ? streamingCellTextures[cellSourceIndex]
+                            : null;
+                    if (texture != null || streamedTexture != null)
+                    {
+                        GameObject imageObject = new GameObject(
+                            "Cell chart", typeof(RectTransform));
+                        imageObject.transform.SetParent(cell, false);
+                        RectTransform imageRect =
+                            imageObject.GetComponent<RectTransform>();
+                        imageRect.sizeDelta = new Vector2(
+                            Mathf.Max(28, cellWidth - 20),
+                            Mathf.Max(24, cellHeight - 55));
+                        imageRect.anchoredPosition = new Vector2(0, 3);
+                        RawImage image = imageObject.AddComponent<RawImage>();
+                        image.texture = texture != null ? texture : streamedTexture;
+                        image.color = Color.white;
+                        image.raycastTarget = false;
+                        if (texture != null)
+                        {
+                            int sourceColumns = Mathf.Max(1,
+                                activeTimeBuckets != null
+                                    ? activeTimeBuckets.Length : 3);
+                            int sourceRows = Mathf.Max(1,
+                                activeDepthBuckets != null
+                                    ? activeDepthBuckets.Length : 3);
+                            image.uvRect = new Rect(
+                                timeIndex / (float)sourceColumns,
+                                (sourceRows - 1 - depthIndex) /
+                                    (float)sourceRows,
+                                1.0f / sourceColumns,
+                                1.0f / sourceRows);
+                        }
+                    }
+                    else
+                    {
+                        CreateText(cell, jobRunning
+                                ? "MATPLOTAGENT\nCOMPUTING"
+                                : "PANEL\nUNAVAILABLE",
+                            stateFontSize, FontStyle.Bold, new Vector2(0, 3),
+                            new Vector2(Mathf.Max(30, cellWidth - 16),
+                                Mathf.Max(24, cellHeight - 55)),
+                            TextAnchor.MiddleCenter,
+                            jobRunning ? Amber : Muted);
+                    }
 
                     CreateText(cell, depthLabel + "  x  " + timeLabel,
-                        11, FontStyle.Bold, new Vector2(0, cellHeight * 0.5f - 14),
-                        new Vector2(cellWidth - 24, 20), TextAnchor.MiddleLeft,
+                        labelFontSize, FontStyle.Bold,
+                        new Vector2(0, cellHeight * 0.5f - 14),
+                        new Vector2(Mathf.Max(30, cellWidth - 16), 20),
+                        TextAnchor.MiddleLeft,
                         Color.Lerp(TimeColor, DepthColor, 0.5f));
                     CreateText(cell,
+                        texture == null && streamedTexture == null && jobRunning
+                            ? "GENERATING" :
+                        stale ? "STALE / RE-MATERIALIZE" :
+                        suspect ? "BOUNDARY SUSPECT" :
+                        verified ? "BOUNDARY VERIFIED" :
                         selected ? "SELECTED" :
                         pinned ? "PINNED" :
-                        facetCellInspected[Mathf.Clamp(
-                            cellSourceIndex, 0, facetCellInspected.Length - 1)]
-                                ? "INSPECTED"
-                                : "CLICK TO INSPECT",
-                        10, FontStyle.Bold, new Vector2(0, -cellHeight * 0.5f + 17),
-                        new Vector2(cellWidth - 24, 20), TextAnchor.MiddleCenter, accent);
+                        "CLICK TO INSPECT",
+                        stateFontSize, FontStyle.Bold,
+                        new Vector2(0, -cellHeight * 0.5f + 17),
+                        new Vector2(Mathf.Max(30, cellWidth - 16), 20),
+                        TextAnchor.MiddleCenter, accent);
                     if (selected)
                         selectedFacetCellAnchor = cell;
                     BoxCollider collider = cellObject.AddComponent<BoxCollider>();
@@ -4176,6 +5080,21 @@ namespace UnityVolumeRendering
                     collider.size = new Vector3(cell.sizeDelta.x, cell.sizeDelta.y, 12);
                     cellObject.AddComponent<VolumeSTCubeQuestClickTarget>().Clicked =
                         () => SelectFacetPreviewCell(selectedColumn, selectedRow);
+                }
+
+                if (layered)
+                {
+                    int visibleLayer = row - facetGridPeeledLayers;
+                    int depthIndex = activeGridTransposed ? 0 : row;
+                    string layerLabel = ActiveBucketLabel(activeDepthBuckets, depthIndex,
+                        new[] { "surface", "middle", "deep" });
+                    CreateText(parent,
+                        "Z  " + layerLabel.ToUpperInvariant() +
+                        "  /  LAYER " + (row + 1),
+                        11, FontStyle.Bold,
+                        position + new Vector2(-size.x * 0.5f + 18 + visibleLayer * 28.0f,
+                            size.y * 0.31f - visibleLayer * 142.0f),
+                        new Vector2(135, 30), TextAnchor.MiddleLeft, DepthAxisColor);
                 }
             }
         }
@@ -4262,7 +5181,7 @@ namespace UnityVolumeRendering
                 case DraftOperation.Pivot:
                     return "Copied from the current analysis. Change roles or fixed buckets, then preview and submit.";
                 case DraftOperation.Drill:
-                    return "Copied from the current analysis. Select faceted tick-blocks to replace with explicit children.";
+                    return "Copied from the current analysis. Select one or more parent buckets to expand into an explicit child comparison.";
                 case DraftOperation.RollUp:
                     return "Copied from the current analysis. Group adjacent faceted tick-blocks into coarser buckets.";
                 default:
@@ -4318,19 +5237,33 @@ namespace UnityVolumeRendering
                 ? currentAnalysisNode == null || !currentAnalysisNode.gridTransposed
                 : currentAnalysisNode != null && currentAnalysisNode.gridTransposed;
             slabPreviewBuilt = operation != DraftOperation.Pivot;
-            Array.Clear(selectedTimeTicks, 0, selectedTimeTicks.Length);
-            Array.Clear(selectedDepthTicks, 0, selectedDepthTicks.Length);
+            ClearDraftTickSelections();
+            draftTargetDimension = roles[0] == DimensionRole.Faceted
+                ? 0 : 1;
             if (operation == DraftOperation.Pivot)
             {
-                SetAllTicks(selectedTimeTicks, true);
-                SetAllTicks(selectedDepthTicks, true);
+                ResetSelectedTicksToActiveBuckets();
             }
             else if (operation == DraftOperation.Drill)
-                selectedTimeTicks[1] = true;
+            {
+                int count = DraftBucketCount(draftTargetDimension);
+                (draftTargetDimension == 0
+                    ? selectedTimeTicks
+                    : selectedDepthTicks)[Mathf.Clamp(count / 2, 0,
+                        MaxFacetAxisBuckets - 1)] = true;
+            }
             else if (operation == DraftOperation.RollUp)
             {
-                selectedDepthTicks[0] = true;
-                selectedDepthTicks[1] = true;
+                int[] groups = draftTargetDimension == 0
+                    ? timeRollupGroups : depthRollupGroups;
+                bool[] ticks = draftTargetDimension == 0
+                    ? selectedTimeTicks : selectedDepthTicks;
+                int count = DraftBucketCount(draftTargetDimension);
+                for (int index = 0; index < Mathf.Min(2, count); index++)
+                {
+                    groups[index] = 1;
+                    ticks[index] = true;
+                }
             }
             stage = Stage.Slab;
             ShowPrimaryTool(panelCanvas);
@@ -4346,6 +5279,46 @@ namespace UnityVolumeRendering
                 ticks[index] = value;
         }
 
+        private void ClearDraftTickSelections()
+        {
+            Array.Clear(selectedTimeTicks, 0, selectedTimeTicks.Length);
+            Array.Clear(selectedDepthTicks, 0, selectedDepthTicks.Length);
+            Array.Clear(timeRollupGroups, 0, timeRollupGroups.Length);
+            Array.Clear(depthRollupGroups, 0, depthRollupGroups.Length);
+            activeRollupGroup = 1;
+        }
+
+        private void ResetSelectedTicksToActiveBuckets()
+        {
+            ClearDraftTickSelections();
+            int timeCount = Mathf.Clamp(DraftBucketCount(0), 1,
+                selectedTimeTicks.Length);
+            int depthCount = Mathf.Clamp(DraftBucketCount(1), 1,
+                selectedDepthTicks.Length);
+            for (int index = 0; index < timeCount; index++)
+                selectedTimeTicks[index] = true;
+            for (int index = 0; index < depthCount; index++)
+                selectedDepthTicks[index] = true;
+        }
+
+        private int DraftBucketCount(int dimension)
+        {
+            S4DIndexBucketRequest[] buckets = DraftSourceBuckets(dimension);
+            return buckets != null && buckets.Length > 0
+                ? Mathf.Min(buckets.Length, MaxFacetAxisBuckets)
+                : 3;
+        }
+
+        private S4DIndexBucketRequest[] DraftSourceBuckets(int dimension)
+        {
+            AnalysisNodeState source = FindAnalysisNode(draftSourceNodeId) ??
+                currentAnalysisNode;
+            S4DIndexBucketRequest[] buckets = source != null
+                ? dimension == 0 ? source.timeBuckets : source.depthBuckets
+                : dimension == 0 ? activeTimeBuckets : activeDepthBuckets;
+            return buckets;
+        }
+
         private void CancelDraft()
         {
             draftOperation = DraftOperation.None;
@@ -4353,8 +5326,7 @@ namespace UnityVolumeRendering
             pivotTransposed = currentAnalysisNode != null &&
                 currentAnalysisNode.gridTransposed;
             slabPreviewBuilt = false;
-            SetAllTicks(selectedTimeTicks, true);
-            SetAllTicks(selectedDepthTicks, true);
+            ResetSelectedTicksToActiveBuckets();
             SetStatus("Draft cancelled. No analysis node was created.");
             BuildStage();
         }
@@ -4368,11 +5340,13 @@ namespace UnityVolumeRendering
             }
             if (slabPreviewCanvas != null)
             {
+                slabPreviewCanvas.transform.localPosition = SlabPreviewDockPosition;
                 slabPreviewCanvas.gameObject.SetActive(true);
                 BuildSlabPreviewPanel();
             }
             if (intentCanvas != null)
             {
+                intentCanvas.transform.localPosition = IntentToolDockPosition;
                 intentCanvas.gameObject.SetActive(true);
                 BuildIntentPanel();
             }
@@ -4388,10 +5362,24 @@ namespace UnityVolumeRendering
             }
             if (!intentConfigured)
             {
-                SetStatus("Review or enter the MatPlotAgent intent before Full Matrix.");
-                OpenIntentEditor();
+                if (intentResolving)
+                {
+                    SetStatus("Full Matrix will continue when the intent is resolved.");
+                    fullMatrixPendingIntent = true;
+                    return;
+                }
+                fullMatrixPendingIntent = true;
+                SetStatus(string.IsNullOrWhiteSpace(prompt)
+                    ? "Using the default distribution intent, then opening Full Matrix..."
+                    : "Resolving the saved intent, then opening Full Matrix...");
+                ResolveCurrentIntent();
                 return;
             }
+            ContinueGridPlacement();
+        }
+
+        private void ContinueGridPlacement()
+        {
             placementConfirmed = false;
             stage = Stage.Matrix;
             SetStatus("Placement preview ready. Grip to adjust, trigger to confirm.");
@@ -4513,7 +5501,10 @@ namespace UnityVolumeRendering
                 StopGroundPlayback();
                 SetGroundAggregateVisible(false);
                 if (currentView != null)
+                {
                     currentView.SetVisible(cubeVisible);
+                    currentView.ApplyOpacity(FieldOpacity);
+                }
                 groundPlaybackCoroutine = StartCoroutine(PlayGroundTimeBucket());
             }
             else
@@ -4525,6 +5516,8 @@ namespace UnityVolumeRendering
             SetStatus(mode == GroundMode.Aggregate
                 ? "Aggregate selected: the MatPlot cell is grounded on its complete T x Z footprint."
                 : "Playback running: only source frames in the selected time bucket are shown.");
+            RecordTrailEvent("GROUND",
+                mode == GroundMode.Aggregate ? "aggregate" : "playback");
             BuildStage();
         }
 
@@ -4595,7 +5588,10 @@ namespace UnityVolumeRendering
                 LoadGroundAggregateVolume();
             SetGroundAggregateVisible(groundAggregateVolume != null);
             if (currentView != null)
-                currentView.SetVisible(groundAggregateVolume == null && cubeVisible);
+            {
+                currentView.SetVisible(cubeVisible);
+                currentView.ApplyOpacity(GroundContextOpacity);
+            }
             SetGroundEvidenceVisuals(true);
         }
 
@@ -4603,7 +5599,8 @@ namespace UnityVolumeRendering
         {
             if (groundAggregateLoading || !gridCellSelected)
                 return;
-            if (string.IsNullOrWhiteSpace(s4dSnapshotId))
+            groundAggregateSnapshotId = SelectedCellSnapshotId();
+            if (string.IsNullOrWhiteSpace(groundAggregateSnapshotId))
             {
                 SetStatus(
                     "Ground blocked: this Grid has no completed immutable snapshot. Re-materialize it.");
@@ -4627,7 +5624,18 @@ namespace UnityVolumeRendering
             SetStatus("Loading the snapshot aggregate volume for " +
                 CellLabel(selectedGridColumn, selectedGridRow) + "...");
             StartCoroutine(client.GroundAggregateVolume(
-                s4dSnapshotId, cellId, OnGroundAggregateVolumeComplete));
+                groundAggregateSnapshotId, cellId,
+                OnGroundAggregateVolumeComplete));
+        }
+
+        private string SelectedCellSnapshotId()
+        {
+            int index = SourceCellIndex(
+                selectedGridColumn, selectedGridRow);
+            index = Mathf.Clamp(index, 0, facetCellSnapshotIds.Length - 1);
+            return !string.IsNullOrWhiteSpace(facetCellSnapshotIds[index])
+                ? facetCellSnapshotIds[index]
+                : s4dSnapshotId;
         }
 
         private void OnGroundAggregateVolumeComplete(S4DGroundVolumeResult result)
@@ -4651,7 +5659,7 @@ namespace UnityVolumeRendering
             groundAggregateDataset.datasetName =
                 "Ground " + CellLabel(selectedGridColumn, selectedGridRow);
             groundAggregateDataset.filePath =
-                "snapshot://" + s4dSnapshotId;
+                "snapshot://" + groundAggregateSnapshotId;
             groundAggregateDataset.dimX = result.DimX;
             groundAggregateDataset.dimY = result.DimY;
             groundAggregateDataset.dimZ = result.DimZ;
@@ -4668,6 +5676,20 @@ namespace UnityVolumeRendering
                 SetStatus("Ground aggregate was computed but Unity could not create its volume.");
                 return;
             }
+            // The raw factory starts with its generic white transfer function.  In
+            // Ground this used to flash as an opaque white slab and then compete
+            // with the contextual field.  Keep the object hidden until it has the
+            // exact same colour language as the source variable.
+            groundAggregateVolume.gameObject.SetActive(false);
+            VolumeControllerObject sourceController = currentView != null
+                ? currentView.GetManagedController()
+                : null;
+            if (sourceController != null && sourceController.transferFunction != null)
+            {
+                groundAggregateVolume.SetTransferFunctionMode(TFRenderMode.TF1D);
+                groundAggregateVolume.SetTransferFunction(sourceController.transferFunction);
+            }
+            groundAggregateVolume.SetLightingEnabled(false);
             groundAggregateVolume.name = "Snapshot Ground Aggregate Volume";
             groundAggregateVolume.transform.SetParent(spatialRoot.transform, false);
             int depthFirst;
@@ -4694,8 +5716,10 @@ namespace UnityVolumeRendering
             SetGroundAggregateVisible(
                 groundDocked && groundMode == GroundMode.Aggregate);
             if (currentView != null)
-                currentView.SetVisible(
-                    !groundAggregateVolume.gameObject.activeSelf && cubeVisible);
+            {
+                currentView.SetVisible(cubeVisible);
+                currentView.ApplyOpacity(GroundContextOpacity);
+            }
             SetStatus(
                 "Snapshot aggregate loaded: time was averaged while all selected depth layers were preserved.");
             BuildStage();
@@ -4779,12 +5803,21 @@ namespace UnityVolumeRendering
         {
             inspected = true;
             boundarySuspect = false;
+            int cellIndex = SourceCellIndex(selectedGridColumn, selectedGridRow);
+            cellIndex = Mathf.Clamp(cellIndex, 0, facetCellInspected.Length - 1);
+            facetCellInspected[cellIndex] = true;
+            facetCellBoundarySuspect[cellIndex] = false;
             if (currentAnalysisNode != null)
             {
                 currentAnalysisNode.inspected = true;
                 currentAnalysisNode.boundarySuspect = false;
+                EnsureNodeGroundStatus(currentAnalysisNode);
+                currentAnalysisNode.verifiedCells[cellIndex] = true;
+                currentAnalysisNode.suspectCells[cellIndex] = false;
             }
+            FocusDigestPageOnSelection();
             stage = Stage.Result;
+            RecordTrailEvent("INSPECT", "boundary accepted");
             SetStatus("Inspection recorded: Boundary accepted.");
             BuildStage();
         }
@@ -4793,14 +5826,36 @@ namespace UnityVolumeRendering
         {
             inspected = false;
             boundarySuspect = true;
+            int cellIndex = SourceCellIndex(selectedGridColumn, selectedGridRow);
+            cellIndex = Mathf.Clamp(cellIndex, 0, facetCellInspected.Length - 1);
+            facetCellInspected[cellIndex] = false;
+            facetCellBoundarySuspect[cellIndex] = true;
             if (currentAnalysisNode != null)
             {
                 currentAnalysisNode.inspected = false;
                 currentAnalysisNode.boundarySuspect = true;
+                EnsureNodeGroundStatus(currentAnalysisNode);
+                currentAnalysisNode.verifiedCells[cellIndex] = false;
+                currentAnalysisNode.suspectCells[cellIndex] = true;
             }
+            FocusDigestPageOnSelection();
             stage = Stage.Result;
+            RecordTrailEvent("INSPECT", "boundary suspect");
             SetStatus("Inspection recorded: Boundary suspect. Edit boundaries before re-materializing.");
             BuildStage();
+        }
+
+        private static void EnsureNodeGroundStatus(AnalysisNodeState node)
+        {
+            if (node.verifiedCells == null ||
+                node.verifiedCells.Length != MaxFacetCells)
+                node.verifiedCells = new bool[MaxFacetCells];
+            if (node.suspectCells == null ||
+                node.suspectCells.Length != MaxFacetCells)
+                node.suspectCells = new bool[MaxFacetCells];
+            if (node.pinnedCells == null ||
+                node.pinnedCells.Length != MaxFacetCells)
+                node.pinnedCells = new bool[MaxFacetCells];
         }
 
         private void ToggleDataVisibility()
@@ -4900,6 +5955,7 @@ namespace UnityVolumeRendering
                 return;
             }
 
+            bool completedInitialSetup = initialBoundarySetupActive;
             EndDepthSliceInspection(true);
             CommitAuthorBoundaryBuckets();
             authorBoundaryConfirmed = true;
@@ -4911,10 +5967,23 @@ namespace UnityVolumeRendering
             // Refresh once more after leaving edit mode so the finalized ranges
             // replace the CUT handles immediately on the world axes.
             UpdateAnalysisAxisLabels();
-            if (s4dGridImage != null)
-                gridStale = true;
             for (int index = 0; index < analysisNodes.Count; index++)
-                analysisNodes[index].stale = true;
+                UpdateNodeStaleDependencies(analysisNodes[index]);
+            Array.Clear(facetCellStale, 0, facetCellStale.Length);
+            if (currentAnalysisNode != null &&
+                currentAnalysisNode.staleCells != null)
+                Array.Copy(currentAnalysisNode.staleCells, facetCellStale,
+                    Mathf.Min(facetCellStale.Length,
+                        currentAnalysisNode.staleCells.Length));
+            gridStale = currentAnalysisNode != null
+                ? currentAnalysisNode.stale
+                : s4dGridImage != null;
+            RecordTrailEvent("BOUNDARY EDIT",
+                boundaryDimension == BoundaryDimension.Time
+                    ? "time buckets changed"
+                    : boundaryDimension == BoundaryDimension.Depth
+                        ? "depth buckets changed"
+                        : "author buckets changed");
             slabPreviewBuilt = false;
             intentConfigured = false;
             SetStatus(gridStale
@@ -4929,10 +5998,59 @@ namespace UnityVolumeRendering
                 intentCanvas.gameObject.SetActive(false);
             if (facetGridCanvas != null && facetGridCanvas.gameObject.activeSelf)
                 BuildFacetGridPanel();
-            stage = Stage.Slab;
+            stage = completedInitialSetup ? Stage.Slab : boundaryReturnStage;
             ShowPrimaryTool(panelCanvas);
             BuildStage();
             BuildMainMenu();
+        }
+
+        private void UpdateNodeStaleDependencies(AnalysisNodeState node)
+        {
+            if (node == null)
+                return;
+            if (node.staleCells == null ||
+                node.staleCells.Length != MaxFacetCells)
+                node.staleCells = new bool[MaxFacetCells];
+            Array.Clear(node.staleCells, 0, node.staleCells.Length);
+            bool timeDependsOnBuckets = node.roleValues == null ||
+                node.roleValues.Length < 1 ||
+                (DimensionRole)node.roleValues[0] != DimensionRole.Mapped;
+            bool depthDependsOnBuckets = node.roleValues == null ||
+                node.roleValues.Length < 2 ||
+                (DimensionRole)node.roleValues[1] != DimensionRole.Mapped;
+            int timeBucketCount = node.timeBuckets != null
+                ? Mathf.Min(node.timeBuckets.Length, MaxFacetAxisBuckets) : 0;
+            int depthBucketCount = node.depthBuckets != null
+                ? Mathf.Min(node.depthBuckets.Length, MaxFacetAxisBuckets) : 0;
+            for (int depth = 0; depth < depthBucketCount; depth++)
+            {
+                for (int time = 0; time < timeBucketCount; time++)
+                {
+                    bool timeChanged = timeDependsOnBuckets &&
+                        BucketChanged(node.timeBuckets, authoredTimeBuckets, time);
+                    bool depthChanged = depthDependsOnBuckets &&
+                        BucketChanged(node.depthBuckets, authoredDepthBuckets, depth);
+                    node.staleCells[depth * timeBucketCount + time] =
+                        timeChanged || depthChanged;
+                }
+            }
+            node.stale = Array.Exists(node.staleCells, value => value);
+        }
+
+        private static bool BucketChanged(S4DIndexBucketRequest[] previous,
+            S4DIndexBucketRequest[] current, int index)
+        {
+            if (previous == null || current == null ||
+                index >= previous.Length || index >= current.Length)
+                return true;
+            int[] left = previous[index] != null ? previous[index].indices : null;
+            int[] right = current[index] != null ? current[index].indices : null;
+            if (left == null || right == null || left.Length != right.Length)
+                return true;
+            for (int value = 0; value < left.Length; value++)
+                if (left[value] != right[value])
+                    return true;
+            return false;
         }
 
         private void CommitAuthorBoundaryBuckets()
@@ -4994,10 +6112,31 @@ namespace UnityVolumeRendering
         {
             if (node == null || node.gridImage == null)
                 return;
+            node.dismissed = false;
             currentAnalysisNode = node;
             s4dGridImage = node.gridImage;
             s4dChartResultJson = node.chartResultJson;
             s4dSnapshotId = node.snapshotId;
+            s4dJobId = node.jobId;
+            s4dSharedMinimum = node.sharedMinimum;
+            s4dSharedMaximum = node.sharedMaximum;
+            s4dSharedUnit = node.sharedUnit;
+            prompt = node.rawIntent ?? string.Empty;
+            intentTask = string.IsNullOrWhiteSpace(node.analyticTask)
+                ? "characterize_distribution"
+                : node.analyticTask;
+            intentMode = string.IsNullOrWhiteSpace(node.intentDisplayLabel)
+                ? intentTask.Replace("_", " ").ToUpperInvariant()
+                : node.intentDisplayLabel;
+            intentConfigured = node.hasResolvedIntent;
+            currentDigest = node.digest;
+            digestError = node.digestError ?? string.Empty;
+            digestRunning = node.digestPending;
+            Array.Clear(facetCellSnapshotIds, 0, facetCellSnapshotIds.Length);
+            if (node.cellSnapshotIds != null)
+                Array.Copy(node.cellSnapshotIds, facetCellSnapshotIds,
+                    Mathf.Min(facetCellSnapshotIds.Length,
+                        node.cellSnapshotIds.Length));
             timeBoundaryStart = node.timeBoundaryStart;
             timeBoundaryEnd = node.timeBoundaryEnd;
             depthBoundaryLow = node.depthBoundaryLow;
@@ -5007,6 +6146,8 @@ namespace UnityVolumeRendering
                     roles[index] = (DimensionRole)node.roleValues[index];
             activeTimeBuckets = node.timeBuckets;
             activeDepthBuckets = node.depthBuckets;
+            facetGridLayered = false;
+            facetGridPeeledLayers = 0;
             activeGridTransposed = node.gridTransposed;
             pivotTransposed = node.gridTransposed;
             int timeBucketCount = activeTimeBuckets != null
@@ -5022,10 +6163,30 @@ namespace UnityVolumeRendering
             boundarySuspect = node.boundarySuspect;
             placementConfirmed = true;
             gridStale = node.stale;
+            Array.Clear(facetCellStale, 0, facetCellStale.Length);
+            if (node.staleCells != null)
+                Array.Copy(node.staleCells, facetCellStale,
+                    Mathf.Min(facetCellStale.Length, node.staleCells.Length));
+            Array.Clear(facetCellInspected, 0, facetCellInspected.Length);
+            Array.Clear(facetCellBoundarySuspect, 0,
+                facetCellBoundarySuspect.Length);
+            if (node.verifiedCells != null)
+                Array.Copy(node.verifiedCells, facetCellInspected,
+                    Mathf.Min(facetCellInspected.Length,
+                        node.verifiedCells.Length));
+            if (node.suspectCells != null)
+                Array.Copy(node.suspectCells, facetCellBoundarySuspect,
+                    Mathf.Min(facetCellBoundarySuspect.Length,
+                        node.suspectCells.Length));
+            Array.Clear(facetCellPinned, 0, facetCellPinned.Length);
+            if (node.pinnedCells != null)
+                Array.Copy(node.pinnedCells, facetCellPinned,
+                    Mathf.Min(facetCellPinned.Length,
+                        node.pinnedCells.Length));
+            selectedCellPinned = false;
             draftOperation = DraftOperation.None;
             draftSourceNodeId = string.Empty;
-            SetAllTicks(selectedTimeTicks, true);
-            SetAllTicks(selectedDepthTicks, true);
+            ResetSelectedTicksToActiveBuckets();
             trailCanvas.gameObject.SetActive(false);
             if (panelCanvas != null)
                 panelCanvas.gameObject.SetActive(false);
@@ -5046,6 +6207,15 @@ namespace UnityVolumeRendering
                 SetStatus("Only a leaf analysis node can be deleted.");
                 return;
             }
+            if (pendingDeleteNodeId != node.nodeId)
+            {
+                pendingDeleteNodeId = node.nodeId;
+                SetStatus("Delete " + node.nodeId +
+                    "? Select CONFIRM to remove its Grid and resources.");
+                BuildTrailPanel();
+                return;
+            }
+            pendingDeleteNodeId = string.Empty;
             AnalysisNodeState parent = FindAnalysisNode(node.parentNodeId);
             bool deletingCurrent = node == currentAnalysisNode;
             if (deletingCurrent)
@@ -5116,7 +6286,7 @@ namespace UnityVolumeRendering
             config.dataLayout = VolumeSTCubeDataLayout.XYZTimeSeries;
             config.showTimeline = false;
             config.timelineAutoPlay = false;
-            config.opacity = 0.82f;
+            config.opacity = FieldOpacity;
             if (!VolumeSTCubeAPI.TryCreateViewFromRawDirectory(next.DirectoryPath, config, out currentView, out string error))
             {
                 SetStatus(error);
@@ -5149,6 +6319,7 @@ namespace UnityVolumeRendering
             HideLegacyAxis();
             ApplyTimeFilter();
             FrameVolume();
+            StartCoroutine(RevealVolumeWhenTexturesReady(currentView));
             StartCoroutine(RefitVolumeAfterFrameChange());
             RefreshSlabTexture();
             RebuildTimeMarkers();
@@ -5156,6 +6327,56 @@ namespace UnityVolumeRendering
             UpdateDepthBoundaryPlanes();
             UpdateSlabVisual(false);
             SetStatus(next.Name + " ready: " + next.TimeCount + " times x " + next.DimZ + " depth layers.");
+            BuildStage();
+        }
+
+        private System.Collections.IEnumerator RevealVolumeWhenTexturesReady(
+            VolumeSTCubeView targetView)
+        {
+            if (targetView == null || targetView.rootObject == null)
+                yield break;
+
+            Renderer[] renderers =
+                targetView.rootObject.GetComponentsInChildren<Renderer>(true);
+            for (int index = 0; index < renderers.Length; index++)
+                if (renderers[index] != null)
+                    renderers[index].enabled = false;
+
+            SetStatus("Preparing the 3D field colour and gradient textures...");
+            float deadline = Time.realtimeSinceStartup + 45.0f;
+            bool ready = false;
+            while (targetView == currentView && Time.realtimeSinceStartup < deadline)
+            {
+                ready = renderers.Length > 0;
+                for (int index = 0; index < renderers.Length && ready; index++)
+                {
+                    Renderer renderer = renderers[index];
+                    Material material = renderer != null ? renderer.sharedMaterial : null;
+                    if (material == null)
+                        continue;
+                    Texture data = material.HasProperty("_DataTex")
+                        ? material.GetTexture("_DataTex")
+                        : null;
+                    Texture gradient = material.HasProperty("_GradientTex")
+                        ? material.GetTexture("_GradientTex")
+                        : null;
+                    ready = data is Texture3D && gradient is Texture3D;
+                }
+                if (ready)
+                    break;
+                yield return null;
+            }
+
+            if (targetView != currentView)
+                yield break;
+            for (int index = 0; index < renderers.Length; index++)
+                if (renderers[index] != null)
+                    renderers[index].enabled = cubeVisible;
+            FrameVolume();
+            SetStatus(ready
+                ? selectedDataset.Name + " ready: " + selectedDataset.TimeCount +
+                    " times x " + selectedDataset.DimZ + " depth layers."
+                : "3D texture preparation timed out; showing the available field.");
             BuildStage();
         }
 
@@ -5446,6 +6667,7 @@ namespace UnityVolumeRendering
             BuildMatrixBucketSelections();
             jobRunning = true;
             progress = 0.0f;
+            DestroyTextures(streamingCellTextures);
             s4dGridFailure = string.Empty;
             stage = Stage.Matrix;
             SetStatus("Preparing the complete Time x Depth Grid for MatPlotAgent...");
@@ -5454,7 +6676,75 @@ namespace UnityVolumeRendering
             StartCoroutine(s4dClient.Materialize(
                 BuildS4DGridRequest(),
                 OnS4DGridProgress,
-                OnS4DGridComplete));
+                OnS4DGridComplete,
+                OnS4DCellReady));
+        }
+
+        private void OnS4DCellReady(string cellId, Texture2D texture)
+        {
+            if (texture == null || string.IsNullOrWhiteSpace(cellId))
+                return;
+            int target = -1;
+            for (int depth = 0; activeDepthBuckets != null &&
+                depth < activeDepthBuckets.Length; depth++)
+            {
+                for (int time = 0; activeTimeBuckets != null &&
+                    time < activeTimeBuckets.Length; time++)
+                {
+                    string expected = activeTimeBuckets[time].id + "__" +
+                        activeDepthBuckets[depth].id;
+                    if (expected == cellId)
+                    {
+                        target = depth * activeTimeBuckets.Length + time;
+                        break;
+                    }
+                }
+                if (target >= 0)
+                    break;
+            }
+            if (target < 0 || target >= streamingCellTextures.Length)
+            {
+                Destroy(texture);
+                return;
+            }
+            if (streamingCellTextures[target] != null)
+                Destroy(streamingCellTextures[target]);
+            streamingCellTextures[target] = texture;
+            SetStatus("MatPlotAgent cell ready: " + cellId + ".");
+            if (stage == Stage.Matrix)
+                BuildStage();
+            if (facetGridCanvas != null && facetGridCanvas.gameObject.activeSelf)
+                BuildFacetGridPanel();
+        }
+
+        private void MergeCellIntoGridAtlas(int sourceIndex, Texture2D cell)
+        {
+            if (s4dGridImage == null || cell == null)
+                return;
+            int columns = Mathf.Max(1, activeTimeBuckets != null
+                ? activeTimeBuckets.Length : 3);
+            int rows = Mathf.Max(1, activeDepthBuckets != null
+                ? activeDepthBuckets.Length : 3);
+            int time = Mathf.Clamp(sourceIndex % columns, 0, columns - 1);
+            int depth = Mathf.Clamp(sourceIndex / columns, 0, rows - 1);
+            int targetWidth = Mathf.Max(1, s4dGridImage.width / columns);
+            int targetHeight = Mathf.Max(1, s4dGridImage.height / rows);
+            Color[] pixels = new Color[targetWidth * targetHeight];
+            for (int y = 0; y < targetHeight; y++)
+            {
+                float v = (y + 0.5f) / targetHeight;
+                for (int x = 0; x < targetWidth; x++)
+                {
+                    float u = (x + 0.5f) / targetWidth;
+                    pixels[y * targetWidth + x] =
+                        cell.GetPixelBilinear(u, v);
+                }
+            }
+            int xOffset = time * targetWidth;
+            int yOffset = (rows - 1 - depth) * targetHeight;
+            s4dGridImage.SetPixels(
+                xOffset, yOffset, targetWidth, targetHeight, pixels);
+            s4dGridImage.Apply(false, false);
         }
 
         private S4DFacetGridRequest BuildS4DGridRequest()
@@ -5507,6 +6797,15 @@ namespace UnityVolumeRendering
             activeGridTransposed = draftOperation != DraftOperation.None
                 ? pivotTransposed
                 : currentAnalysisNode != null && currentAnalysisNode.gridTransposed;
+            if (draftOperation == DraftOperation.Drill)
+            {
+                // Keep the expanded axis horizontal so its child panels remain
+                // legible in VR instead of becoming nine compressed rows.
+                if (depthBuckets.Length > 3 && timeBuckets.Length <= 3)
+                    activeGridTransposed = true;
+                else if (timeBuckets.Length > 3 && depthBuckets.Length <= 3)
+                    activeGridTransposed = false;
+            }
             activeGridColumns = activeGridTransposed
                 ? depthBuckets.Length
                 : timeBuckets.Length;
@@ -5520,8 +6819,54 @@ namespace UnityVolumeRendering
                 datasetId = selectedDataset.DatasetId,
                 variableId = selectedDataset.VariableId,
                 timeBuckets = timeBuckets,
-                depthBuckets = depthBuckets
+                depthBuckets = depthBuckets,
+                dimensionRoles = BuildDimensionRoleRequest(),
+                rawIntent = prompt,
+                analyticTask = intentTask,
+                // A re-materialization is committed atomically as a complete
+                // Grid snapshot.  Streaming cells are previews only; they must
+                // never be blended into the stale Grid that remains in
+                // SlabTrail while the job is running.
+                requestedCellIds = new string[0],
+                hasSharedScaleOverride = rematerializingStaleCells,
+                sharedScaleMinimum = s4dSharedMinimum,
+                sharedScaleMaximum = s4dSharedMaximum
             };
+        }
+
+        private string[] RequestedRematerializationCellIds(
+            S4DIndexBucketRequest[] timeBuckets,
+            S4DIndexBucketRequest[] depthBuckets)
+        {
+            if (!rematerializingStaleCells)
+                return new string[0];
+            List<string> result = new List<string>();
+            for (int depth = 0; depth < depthBuckets.Length; depth++)
+                for (int time = 0; time < timeBuckets.Length; time++)
+                {
+                    int index = depth * timeBuckets.Length + time;
+                    if (index < rematerializedCellMask.Length &&
+                        rematerializedCellMask[index])
+                        result.Add(timeBuckets[time].id + "__" +
+                            depthBuckets[depth].id);
+                }
+            return result.ToArray();
+        }
+
+        private S4DDimensionRoleRequest[] BuildDimensionRoleRequest()
+        {
+            string[] dimensions = { "time", "depth", "horizontal", "variable" };
+            S4DDimensionRoleRequest[] assignments =
+                new S4DDimensionRoleRequest[dimensions.Length];
+            for (int index = 0; index < dimensions.Length; index++)
+            {
+                assignments[index] = new S4DDimensionRoleRequest
+                {
+                    dimension = dimensions[index],
+                    role = RoleLabel(roles[index]).ToLowerInvariant()
+                };
+            }
+            return assignments;
         }
 
         private bool HasResolvedDatasetManifest()
@@ -5539,55 +6884,43 @@ namespace UnityVolumeRendering
             {
                 if (roles[0] == DimensionRole.Faceted &&
                     CountSelectedTicks(selectedTimeTicks) > 0)
-                    timeBuckets = SplitBucketIntoChildren(
-                        CombineSelectedBuckets(
-                            timeBuckets, selectedTimeTicks, "Time drill"),
-                        "time");
+                    timeBuckets = ExpandSelectedBuckets(
+                        timeBuckets, selectedTimeTicks, "time");
                 else if (roles[1] == DimensionRole.Faceted &&
                     CountSelectedTicks(selectedDepthTicks) > 0)
-                    depthBuckets = SplitBucketIntoChildren(
-                        CombineSelectedBuckets(
-                            depthBuckets, selectedDepthTicks, "Depth drill"),
-                        "depth");
+                    depthBuckets = ExpandSelectedBuckets(
+                        depthBuckets, selectedDepthTicks, "depth");
             }
             else if (draftOperation == DraftOperation.RollUp)
             {
-                if (roles[0] == DimensionRole.Faceted &&
-                    CountSelectedTicks(selectedTimeTicks) >= 2)
-                    timeBuckets = MergeSelectedBuckets(timeBuckets, selectedTimeTicks, "time_group");
-                else if (roles[1] == DimensionRole.Faceted &&
-                    CountSelectedTicks(selectedDepthTicks) >= 2)
-                    depthBuckets = MergeSelectedBuckets(depthBuckets, selectedDepthTicks, "depth_group");
+                if (draftTargetDimension == 0 &&
+                    roles[0] == DimensionRole.Faceted)
+                    timeBuckets = MergeBucketGroups(timeBuckets,
+                        timeRollupGroups, "time_group");
+                else if (draftTargetDimension == 1 &&
+                    roles[1] == DimensionRole.Faceted)
+                    depthBuckets = MergeBucketGroups(depthBuckets,
+                        depthRollupGroups, "depth_group");
             }
         }
 
-        private static int FirstSelectedTick(bool[] ticks)
+        private static S4DIndexBucketRequest[] ExpandSelectedBuckets(
+            S4DIndexBucketRequest[] source, bool[] selected, string prefix)
         {
-            if (ticks == null)
-                return -1;
-            for (int index = 0; index < ticks.Length; index++)
-                if (ticks[index])
-                    return index;
-            return -1;
-        }
-
-        private static S4DIndexBucketRequest CombineSelectedBuckets(
-            S4DIndexBucketRequest[] source, bool[] selected, string label)
-        {
-            List<int> indices = new List<int>();
-            List<string> labels = new List<string>();
+            List<S4DIndexBucketRequest> result =
+                new List<S4DIndexBucketRequest>();
             for (int index = 0; index < source.Length; index++)
             {
                 if (index >= selected.Length || !selected[index])
+                {
+                    result.Add(source[index]);
                     continue;
-                if (source[index].indices != null)
-                    indices.AddRange(source[index].indices);
-                labels.Add(source[index].label);
+                }
+                S4DIndexBucketRequest[] children = SplitBucketIntoChildren(
+                    source[index], prefix + "_" + source[index].id);
+                result.AddRange(children);
             }
-            return Bucket(
-                "drill_source",
-                labels.Count > 0 ? string.Join("+", labels.ToArray()) : label,
-                indices.ToArray());
+            return result.ToArray();
         }
 
         private static S4DIndexBucketRequest[] SplitBucketIntoChildren(
@@ -5614,31 +6947,36 @@ namespace UnityVolumeRendering
             return children;
         }
 
-        private static S4DIndexBucketRequest[] MergeSelectedBuckets(
-            S4DIndexBucketRequest[] source, bool[] selected, string mergedId)
+        private static S4DIndexBucketRequest[] MergeBucketGroups(
+            S4DIndexBucketRequest[] source, int[] groups, string mergedId)
         {
             List<S4DIndexBucketRequest> result = new List<S4DIndexBucketRequest>();
-            List<int> mergedIndices = new List<int>();
-            List<string> mergedLabels = new List<string>();
-            int insertAt = -1;
             for (int index = 0; index < source.Length; index++)
             {
-                if (index < selected.Length && selected[index])
-                {
-                    if (insertAt < 0)
-                        insertAt = result.Count;
-                    mergedIndices.AddRange(source[index].indices);
-                    mergedLabels.Add(source[index].label);
-                }
-                else
+                int group = index < groups.Length ? groups[index] : 0;
+                if (group <= 0)
                 {
                     result.Add(source[index]);
+                    continue;
                 }
+                bool firstInGroup = index == 0 || groups[index - 1] != group;
+                if (!firstInGroup)
+                    continue;
+                List<int> mergedIndices = new List<int>();
+                List<string> mergedLabels = new List<string>();
+                for (int member = index; member < source.Length &&
+                    member < groups.Length && groups[member] == group; member++)
+                {
+                    if (source[member].indices != null)
+                        mergedIndices.AddRange(source[member].indices);
+                    mergedLabels.Add(source[member].label);
+                }
+                result.Add(Bucket(
+                    mergedId + "_" + group,
+                    "Group " + group + " (" +
+                        string.Join("+", mergedLabels.ToArray()) + ")",
+                    mergedIndices.ToArray()));
             }
-            result.Insert(Mathf.Max(0, insertAt), Bucket(
-                mergedId,
-                string.Join("+", mergedLabels.ToArray()),
-                mergedIndices.ToArray()));
             return result.ToArray();
         }
 
@@ -5718,8 +7056,12 @@ namespace UnityVolumeRendering
         {
             jobRunning = false;
             s4dClient = null;
+            bool completedRematerialization = rematerializingStaleCells;
             if (result == null || !result.Succeeded)
             {
+                rematerializingStaleCells = false;
+                Array.Clear(rematerializedCellMask, 0,
+                    rematerializedCellMask.Length);
                 progress = 0.0f;
                 s4dGridFailure = result != null
                     ? result.Error
@@ -5736,17 +7078,41 @@ namespace UnityVolumeRendering
             s4dGridImage = result.Panel;
             s4dChartResultJson = result.ChartResultJson;
             s4dSnapshotId = result.SnapshotId;
+            s4dJobId = result.JobId;
+            if (result.SharedScale != null)
+            {
+                s4dSharedMinimum = result.SharedScale.minimum;
+                s4dSharedMaximum = result.SharedScale.maximum;
+                s4dSharedUnit = result.SharedScale.unit;
+            }
             s4dGridFailure = string.Empty;
             gridStale = false;
+            Array.Clear(facetCellStale, 0, facetCellStale.Length);
+            Array.Clear(facetCellInspected, 0, facetCellInspected.Length);
+            Array.Clear(facetCellBoundarySuspect, 0,
+                facetCellBoundarySuspect.Length);
+            Array.Clear(facetCellPinned, 0, facetCellPinned.Length);
+            selectedCellPinned = false;
+            for (int index = 0; index < facetCellSnapshotIds.Length; index++)
+                facetCellSnapshotIds[index] = result.SnapshotId;
+            rematerializingStaleCells = false;
+            Array.Clear(rematerializedCellMask, 0,
+                rematerializedCellMask.Length);
             placementConfirmed = true;
             progress = 1.0f;
             AnalysisNodeState committed = CommitAnalysisNode(result);
+            if (completedRematerialization)
+                RecordTrailEvent("RE-MATERIALIZE",
+                    "complete snapshot " + result.SnapshotId, committed);
+            StartDigestForNode(committed);
             draftOperation = DraftOperation.None;
             draftSourceNodeId = string.Empty;
-            SetAllTicks(selectedTimeTicks, true);
-            SetAllTicks(selectedDepthTicks, true);
-            SetStatus("Validated MatPlotAgent Grid committed as " + committed.nodeId +
-                ". Job " + result.JobId + ".");
+            ResetSelectedTicksToActiveBuckets();
+            SetStatus(completedRematerialization
+                ? "Complete Grid re-materialized atomically as " +
+                    committed.nodeId + ". The stale parent snapshot remains in SlabTrail."
+                : "Validated MatPlotAgent Grid committed as " + committed.nodeId +
+                    ". Job " + result.JobId + ".");
             BuildStage();
             if (facetGridCanvas != null)
             {
@@ -5772,6 +7138,10 @@ namespace UnityVolumeRendering
                 snapshotId = result != null ? result.SnapshotId : string.Empty,
                 datasetId = selectedDataset != null ? selectedDataset.DatasetId : string.Empty,
                 variableId = selectedDataset != null ? selectedDataset.VariableId : string.Empty,
+                rawIntent = prompt,
+                analyticTask = intentTask,
+                intentDisplayLabel = intentMode,
+                hasResolvedIntent = intentConfigured,
                 title = OperationNodeTitle(operation),
                 subtitle = DraftSelectionSummary(operation),
                 gridImage = s4dGridImage,
@@ -5790,11 +7160,65 @@ namespace UnityVolumeRendering
                 inspected = inspected,
                 boundarySuspect = boundarySuspect,
                 pinned = false,
-                dismissed = false
+                dismissed = false,
+                staleCells = new bool[MaxFacetCells],
+                verifiedCells = new bool[MaxFacetCells],
+                suspectCells = new bool[MaxFacetCells],
+                pinnedCells = new bool[MaxFacetCells],
+                sharedMinimum = s4dSharedMinimum,
+                sharedMaximum = s4dSharedMaximum,
+                sharedUnit = s4dSharedUnit,
+                cellSnapshotIds = (string[])facetCellSnapshotIds.Clone(),
+                digest = null,
+                digestError = string.Empty,
+                digestPending = false
             };
             analysisNodes.Add(node);
             currentAnalysisNode = node;
             return node;
+        }
+
+        private void StartDigestForNode(AnalysisNodeState node)
+        {
+            if (node == null || string.IsNullOrWhiteSpace(node.jobId))
+                return;
+            node.digest = null;
+            node.digestError = string.Empty;
+            node.digestPending = true;
+            if (node == currentAnalysisNode)
+            {
+                currentDigest = null;
+                digestError = string.Empty;
+                digestRunning = true;
+            }
+            VolumeSTCubeS4DAnalysisClient digestClient =
+                new VolumeSTCubeS4DAnalysisClient(s4dUrl, 90, 0.5f);
+            StartCoroutine(digestClient.GenerateDigest(node.jobId,
+                (digest, error) => OnDigestComplete(node, digest, error)));
+        }
+
+        private void OnDigestComplete(AnalysisNodeState node,
+            S4DDigestResult digest, string error)
+        {
+            if (node == null || FindAnalysisNode(node.nodeId) != node)
+                return;
+            node.digestPending = false;
+            node.digest = digest;
+            node.digestError = error ?? string.Empty;
+            if (node == currentAnalysisNode)
+            {
+                currentDigest = digest;
+                digestError = node.digestError;
+                digestRunning = false;
+                if (stage == Stage.Result)
+                    BuildStage();
+            }
+            if (trailCanvas != null && trailCanvas.gameObject.activeSelf)
+                BuildTrailPanel();
+            SetStatus(digest != null
+                ? "Evidence-based Grid Digest ready for " + node.nodeId + "."
+                : "Grid Digest fallback active for " + node.nodeId + ": " +
+                    node.digestError);
         }
 
         private static string OperationNodeTitle(DraftOperation operation)
@@ -5823,22 +7247,35 @@ namespace UnityVolumeRendering
 
         private string TickSelectionSummary()
         {
-            string time = SelectedTickLabels(selectedTimeTicks,
-                new[] { "before", "during", "after" });
-            string depth = SelectedTickLabels(selectedDepthTicks,
-                new[] { "surface", "middle", "deep" });
+            string time = SelectedDraftBucketLabels(0);
+            string depth = SelectedDraftBucketLabels(1);
             if (!string.IsNullOrEmpty(time) && !string.IsNullOrEmpty(depth))
                 return time + " + " + depth;
             return !string.IsNullOrEmpty(time) ? time :
                 !string.IsNullOrEmpty(depth) ? depth : "no buckets";
         }
 
-        private static string SelectedTickLabels(bool[] ticks, string[] labels)
+        private string SelectedDraftBucketLabels(int dimension)
         {
+            bool[] ticks = dimension == 0
+                ? selectedTimeTicks : selectedDepthTicks;
+            int[] groups = dimension == 0
+                ? timeRollupGroups : depthRollupGroups;
+            S4DIndexBucketRequest[] buckets = DraftSourceBuckets(dimension);
             List<string> selected = new List<string>();
-            for (int index = 0; index < ticks.Length && index < labels.Length; index++)
+            int count = DraftBucketCount(dimension);
+            for (int index = 0; index < count && index < ticks.Length; index++)
+            {
                 if (ticks[index])
-                    selected.Add(labels[index]);
+                {
+                    string label = buckets != null && index < buckets.Length
+                        ? buckets[index].label : "bucket " + (index + 1);
+                    selected.Add(draftOperation == DraftOperation.RollUp &&
+                        groups[index] > 0
+                            ? "G" + groups[index] + ":" + label
+                            : label);
+                }
+            }
             return string.Join("+", selected.ToArray());
         }
 
@@ -5859,19 +7296,31 @@ namespace UnityVolumeRendering
 
         private void RematerializeS4DGrid()
         {
+            Array.Clear(rematerializedCellMask, 0,
+                rematerializedCellMask.Length);
+            for (int index = 0; index < facetCellStale.Length; index++)
+                rematerializedCellMask[index] = facetCellStale[index];
+            rematerializingStaleCells =
+                s4dGridImage != null &&
+                Array.Exists(rematerializedCellMask, value => value);
             gridStale = s4dGridImage != null;
             if (facetGridCanvas != null)
             {
                 facetGridCanvas.gameObject.SetActive(true);
                 BuildFacetGridPanel();
             }
+            SetStatus(rematerializingStaleCells
+                ? "Re-materializing a complete replacement Grid; the stale snapshot remains visible until commit..."
+                : "Re-materializing the complete Facet Grid...");
             StartS4DGridJob();
         }
 
         private void SelectMatrixCell(int column, int row)
         {
-            selectedTime = matrixTimes[Mathf.Clamp(column, 0, 2)];
-            selectedZ = matrixDepths[Mathf.Clamp(row, 0, 2)];
+            selectedTime = matrixTimes[Mathf.Clamp(column, 0,
+                matrixTimes.Length - 1)];
+            selectedZ = matrixDepths[Mathf.Clamp(row, 0,
+                matrixDepths.Length - 1)];
             slabNormalized = selectedDataset.DimZ > 1 ? selectedZ / (float)(selectedDataset.DimZ - 1) : 0.5f;
             ApplyTimeFilter();
             UpdateSlabVisual(false);
@@ -5931,16 +7380,25 @@ namespace UnityVolumeRendering
         {
             if (jobRunning)
                 return;
+            voiceReviewPending = false;
+            voiceInputActive = true;
 #if UNITY_EDITOR
             if (VolumeSTCubeQuestBootstrap.IsDesktopPreviewEnabled)
             {
                 desktopEditingPrompt = true;
-                SetStatus("Prompt editing: type in the Game view. Enter or Esc saves and finishes.");
+                SetStatus("Voice-input desktop fallback: type in the Game view. " +
+                    "Enter or Esc moves the transcript to review.");
+                if (intentCanvas != null && intentCanvas.gameObject.activeSelf)
+                    BuildIntentPanel();
                 return;
             }
 #endif
+            SetStatus("Listening through the Quest system keyboard microphone. " +
+                "Finish dictation to review the transcript.");
             keyboard = TouchScreenKeyboard.Open(prompt, TouchScreenKeyboardType.Default, false, true, false, false,
                 "Ask about the grounded slab");
+            if (intentCanvas != null && intentCanvas.gameObject.activeSelf)
+                BuildIntentPanel();
         }
 
         private void UpdateKeyboard()
@@ -5977,11 +7435,11 @@ namespace UnityVolumeRendering
                     return;
 
                 desktopEditingPrompt = false;
+                voiceInputActive = false;
+                voiceReviewPending = true;
                 intentConfigured = false;
                 intentResolutionError = string.Empty;
-                PlayerPrefs.SetString("VolumeSTCube.Quest.SpatialPrompt", prompt);
-                PlayerPrefs.Save();
-                SetStatus("Intent text saved. Select Resolve & Apply to validate it.");
+                SetStatus("Transcript ready. Confirm it or choose Re-record.");
                 if (intentCanvas != null && intentCanvas.gameObject.activeSelf)
                     BuildIntentPanel();
                 RefreshIntentSurfaces();
@@ -6001,8 +7459,11 @@ namespace UnityVolumeRendering
             PlayerPrefs.SetString("VolumeSTCube.Quest.SpatialPrompt", prompt);
             PlayerPrefs.Save();
             keyboard = null;
+            voiceInputActive = false;
+            voiceReviewPending = true;
             intentConfigured = false;
             intentResolutionError = string.Empty;
+            SetStatus("Quest voice transcript ready. Confirm it or choose Re-record.");
             if (intentCanvas != null && intentCanvas.gameObject.activeSelf)
                 BuildIntentPanel();
             RefreshIntentSurfaces();
@@ -6458,11 +7919,18 @@ namespace UnityVolumeRendering
         private void ClearS4DGrid()
         {
             DestroyGroundAggregateVolume();
+            DestroyTextures(streamingCellTextures);
             if (s4dGridImage != null && !IsAnalysisNodeTexture(s4dGridImage))
                 Destroy(s4dGridImage);
             s4dGridImage = null;
             s4dChartResultJson = string.Empty;
             s4dSnapshotId = string.Empty;
+            s4dJobId = string.Empty;
+            currentDigest = null;
+            digestError = string.Empty;
+            digestRunning = false;
+            Array.Clear(facetCellSnapshotIds, 0,
+                facetCellSnapshotIds.Length);
             activeTimeBuckets = null;
             activeDepthBuckets = null;
             activeGridColumns = 3;
@@ -6481,11 +7949,19 @@ namespace UnityVolumeRendering
                     Destroy(texture);
             }
             analysisNodes.Clear();
+            trailEvents.Clear();
+            nextTrailEventSequence = 1;
             currentAnalysisNode = null;
             nextAnalysisNodeNumber = 1;
             s4dGridImage = null;
             s4dChartResultJson = string.Empty;
             s4dSnapshotId = string.Empty;
+            s4dJobId = string.Empty;
+            currentDigest = null;
+            digestError = string.Empty;
+            digestRunning = false;
+            Array.Clear(facetCellSnapshotIds, 0,
+                facetCellSnapshotIds.Length);
             activeTimeBuckets = null;
             activeDepthBuckets = null;
             activeGridColumns = 3;
@@ -6512,8 +7988,51 @@ namespace UnityVolumeRendering
             if (textures == null)
                 return;
             for (int i = 0; i < textures.Length; i++)
+            {
                 if (textures[i] != null)
                     Destroy(textures[i]);
+                textures[i] = null;
+            }
+        }
+
+        private void BuildSharedColorScale(RectTransform parent)
+        {
+            if (sharedColorbarTexture == null)
+            {
+                sharedColorbarTexture = new Texture2D(
+                    12, 128, TextureFormat.RGBA32, false);
+                sharedColorbarTexture.name = "S4D Shared Viridis Scale";
+                for (int y = 0; y < sharedColorbarTexture.height; y++)
+                {
+                    float t = y / (float)(sharedColorbarTexture.height - 1);
+                    Color color = t < 0.5f
+                        ? Color.Lerp(
+                            new Color(0.267f, 0.005f, 0.329f),
+                            new Color(0.128f, 0.567f, 0.551f), t * 2.0f)
+                        : Color.Lerp(
+                            new Color(0.128f, 0.567f, 0.551f),
+                            new Color(0.993f, 0.906f, 0.144f),
+                            (t - 0.5f) * 2.0f);
+                    for (int x = 0; x < sharedColorbarTexture.width; x++)
+                        sharedColorbarTexture.SetPixel(x, y, color);
+                }
+                sharedColorbarTexture.Apply(false, false);
+            }
+            CreateText(parent, "SHARED", 10, FontStyle.Bold,
+                new Vector2(270, 230), new Vector2(100, 18),
+                TextAnchor.MiddleCenter, Muted);
+            CreateRawImage(parent, sharedColorbarTexture,
+                new Vector2(250, 10), new Vector2(22, 390));
+            CreateText(parent, s4dSharedMaximum.ToString("0.###"),
+                10, FontStyle.Bold, new Vector2(310, 196),
+                new Vector2(88, 20), TextAnchor.MiddleLeft, Ink);
+            CreateText(parent, s4dSharedMinimum.ToString("0.###"),
+                10, FontStyle.Bold, new Vector2(310, -176),
+                new Vector2(88, 20), TextAnchor.MiddleLeft, Ink);
+            CreateText(parent, string.IsNullOrWhiteSpace(s4dSharedUnit)
+                    ? "value" : s4dSharedUnit,
+                10, FontStyle.Normal, new Vector2(310, 10),
+                new Vector2(88, 54), TextAnchor.MiddleLeft, Muted);
         }
 
         private void OnDestroy()
@@ -6523,6 +8042,9 @@ namespace UnityVolumeRendering
             if (slabTexture != null)
                 Destroy(slabTexture);
             DestroyTextures(matrixTextures);
+            DestroyTextures(streamingCellTextures);
+            if (sharedColorbarTexture != null)
+                Destroy(sharedColorbarTexture);
             if (matrixPreviewAtlas != null)
                 Destroy(matrixPreviewAtlas);
             ClearAnalysisHistory();
