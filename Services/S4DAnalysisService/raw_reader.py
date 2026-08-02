@@ -141,6 +141,17 @@ class RawVolumeReader:
         available_times = {frame.timeIndex for frame in variable.frames}
         max_depth = self.manifest.dimensions.z - 1
         cells: list[CellNumericResult] = []
+        requested = set(request.requestedCellIds)
+        known_cell_ids = {
+            f"{time_bucket.id}__{depth_bucket.id}"
+            for depth_bucket in request.depthBuckets
+            for time_bucket in request.timeBuckets
+        }
+        unknown = requested - known_cell_ids
+        if unknown:
+            raise ValueError(
+                f"requestedCellIds contains unknown cells: {sorted(unknown)}"
+            )
 
         for depth_bucket in request.depthBuckets:
             depth_indices = tuple(dict.fromkeys(depth_bucket.indices))
@@ -155,6 +166,9 @@ class RawVolumeReader:
                     f"{invalid_depths}"
                 )
             for time_bucket in request.timeBuckets:
+                cell_id = f"{time_bucket.id}__{depth_bucket.id}"
+                if requested and cell_id not in requested:
+                    continue
                 time_indices = tuple(dict.fromkeys(time_bucket.indices))
                 invalid_times = [
                     index for index in time_indices if index not in available_times
@@ -188,7 +202,7 @@ class RawVolumeReader:
                 )
                 cells.append(
                     CellNumericResult(
-                        cell_id=f"{time_bucket.id}__{depth_bucket.id}",
+                        cell_id=cell_id,
                         values=aggregate,
                         valid_fraction=valid_fraction,
                         frames_used=time_indices,
@@ -203,8 +217,16 @@ class RawVolumeReader:
             raise ValueError("the requested grid contains no valid values")
         return GridNumericResult(
             cells=tuple(cells),
-            shared_minimum=float(finite.min()),
-            shared_maximum=float(finite.max()),
+            shared_minimum=(
+                request.sharedScaleMinimum
+                if request.hasSharedScaleOverride
+                else float(finite.min())
+            ),
+            shared_maximum=(
+                request.sharedScaleMaximum
+                if request.hasSharedScaleOverride
+                else float(finite.max())
+            ),
             unit=variable.unit,
         )
 

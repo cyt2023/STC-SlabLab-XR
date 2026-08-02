@@ -68,6 +68,7 @@ class SnapshotStore:
                     "validFraction": cell.valid_fraction,
                     "framesUsed": list(cell.frames_used),
                     "depthIndices": list(cell.depth_indices),
+                    **self._cell_statistics(cell.values),
                 }
                 for cell in result.cells
             ],
@@ -75,6 +76,17 @@ class SnapshotStore:
         (destination / "manifest.json").write_bytes(manifest_bytes)
         self._atomic_json(destination / "snapshot.json", metadata)
         return metadata
+
+    @staticmethod
+    def _cell_statistics(values: np.ndarray) -> dict[str, float]:
+        finite = values[np.isfinite(values)]
+        if finite.size == 0:
+            return {"minimum": 0.0, "mean": 0.0, "maximum": 0.0}
+        return {
+            "minimum": float(finite.min()),
+            "mean": float(finite.mean()),
+            "maximum": float(finite.max()),
+        }
 
     def get(self, snapshot_id: str) -> dict[str, Any]:
         path = self.root / snapshot_id / "snapshot.json"

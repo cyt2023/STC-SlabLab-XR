@@ -15,12 +15,26 @@ namespace UnityVolumeRendering
     }
 
     [Serializable]
+    public sealed class S4DDimensionRoleRequest
+    {
+        public string dimension;
+        public string role;
+    }
+
+    [Serializable]
     public sealed class S4DFacetGridRequest
     {
         public string datasetId;
         public string variableId;
         public S4DIndexBucketRequest[] timeBuckets;
         public S4DIndexBucketRequest[] depthBuckets;
+        public S4DDimensionRoleRequest[] dimensionRoles;
+        public string rawIntent;
+        public string analyticTask = "characterize_distribution";
+        public string[] requestedCellIds;
+        public bool hasSharedScaleOverride;
+        public float sharedScaleMinimum;
+        public float sharedScaleMaximum;
         public string chartType = "horizontal_heatmap";
         public string colorMap = "viridis";
         public string missingPolicy = "exclude";
@@ -45,6 +59,20 @@ namespace UnityVolumeRendering
         public Texture2D Panel;
         public string ChartResultJson;
         public S4DSharedScale SharedScale;
+    }
+
+    [Serializable]
+    public sealed class S4DDigestResult
+    {
+        public string headline;
+        public string summary;
+        public string[] findings;
+        public string highestCell;
+        public string lowestCell;
+        public string widestCell;
+        public string analyticTask;
+        public string rawIntent;
+        public string generatedBy;
     }
 
     [Serializable]
@@ -94,7 +122,7 @@ namespace UnityVolumeRendering
 
     /// <summary>
     /// Runtime client for the PC-side S4D analysis service. A request always
-    /// materializes the complete Facet Grid through one mandatory MatPlotAgent job.
+    /// materializes every Facet Grid cell through mandatory MatPlotAgent jobs.
     /// </summary>
     public sealed class VolumeSTCubeS4DAnalysisClient
     {
@@ -110,6 +138,17 @@ namespace UnityVolumeRendering
         }
 
         [Serializable]
+        private sealed class CellJobStatus
+        {
+            public string cellId;
+            public string status;
+            public string stage;
+            public float progress;
+            public string error;
+            public string panelUrl;
+        }
+
+        [Serializable]
         private sealed class JobStatusResponse
         {
             public string jobId;
@@ -119,6 +158,18 @@ namespace UnityVolumeRendering
             public string stage;
             public float progress;
             public string error;
+            public CellJobStatus[] cells;
+        }
+
+        [Serializable]
+        private sealed class DigestJobResponse
+        {
+            public string digestJobId;
+            public string status;
+            public string stage;
+            public float progress;
+            public string error;
+            public S4DDigestResult digest;
         }
 
         private readonly string baseUrl;
@@ -226,9 +277,9 @@ namespace UnityVolumeRendering
             S4DIntentResolutionRequest request,
             Action<S4DIntentResolution, string> onComplete)
         {
-            if (request == null || string.IsNullOrWhiteSpace(request.text))
+            if (request == null)
             {
-                onComplete?.Invoke(null, "Describe what the 3 x 3 Grid should show.");
+                onComplete?.Invoke(null, "Intent request is missing.");
                 yield break;
             }
             byte[] json = Encoding.UTF8.GetBytes(JsonUtility.ToJson(request));
@@ -264,7 +315,8 @@ namespace UnityVolumeRendering
         public IEnumerator Materialize(
             S4DFacetGridRequest request,
             Action<string, float> onProgress,
-            Action<S4DFacetGridResult> onComplete)
+            Action<S4DFacetGridResult> onComplete,
+            Action<string, Texture2D> onCellReady = null)
         {
             if (!Validate(request, out string validationError))
             {
@@ -308,6 +360,8 @@ namespace UnityVolumeRendering
             }
 
             JobStatusResponse finalStatus = null;
+            System.Collections.Generic.HashSet<string> downloadedCells =
+                new System.Collections.Generic.HashSet<string>();
             while (true)
             {
                 using (UnityWebRequest webRequest =
@@ -340,6 +394,41 @@ namespace UnityVolumeRendering
                         ? status.status
                         : status.stage;
                     onProgress?.Invoke("MatPlotAgent: " + stage, Mathf.Clamp01(status.progress));
+                    if (status.cells != null)
+                    {
+                        for (int index = 0; index < status.cells.Length; index++)
+                        {
+                            CellJobStatus cell = status.cells[index];
+                            if (cell == null ||
+                                !string.Equals(cell.status, "completed",
+                                    StringComparison.OrdinalIgnoreCase) ||
+                                string.IsNullOrWhiteSpace(cell.cellId) ||
+                                downloadedCells.Contains(cell.cellId))
+                                continue;
+                            using (UnityWebRequest cellRequest =
+                                UnityWebRequestTexture.GetTexture(
+                                    Api("/jobs/" + created.jobId + "/cells/" +
+                                        UnityWebRequest.EscapeURL(cell.cellId) + "/panel")))
+                            {
+                                activeRequest = cellRequest;
+                                cellRequest.timeout = timeoutSeconds;
+                                yield return cellRequest.SendWebRequest();
+                                activeRequest = null;
+                                if (runVersion != cancellationVersion)
+                                {
+                                    CompleteError("S4D analysis was cancelled.", onComplete);
+                                    yield break;
+                                }
+                                if (cellRequest.result ==
+                                    UnityWebRequest.Result.Success)
+                                {
+                                    downloadedCells.Add(cell.cellId);
+                                    onCellReady?.Invoke(cell.cellId,
+                                        DownloadHandlerTexture.GetContent(cellRequest));
+                                }
+                            }
+                        }
+                    }
                     if (string.Equals(status.status, "failed", StringComparison.OrdinalIgnoreCase))
                     {
                         CompleteError(
@@ -497,6 +586,91 @@ namespace UnityVolumeRendering
                     Minimum = minimum,
                     Maximum = maximum
                 });
+            }
+        }
+
+        public IEnumerator GenerateDigest(
+            string s4dJobId,
+            Action<S4DDigestResult, string> onComplete)
+        {
+            if (string.IsNullOrWhiteSpace(s4dJobId))
+            {
+                onComplete?.Invoke(null,
+                    "A completed S4D Grid job is required for Digest.");
+                yield break;
+            }
+            DigestJobResponse created;
+            using (UnityWebRequest webRequest = new UnityWebRequest(
+                Api("/jobs/" + UnityWebRequest.EscapeURL(s4dJobId) +
+                    "/digest"),
+                UnityWebRequest.kHttpVerbPOST))
+            {
+                activeRequest = webRequest;
+                webRequest.downloadHandler = new DownloadHandlerBuffer();
+                webRequest.timeout = timeoutSeconds;
+                yield return webRequest.SendWebRequest();
+                activeRequest = null;
+                if (webRequest.result != UnityWebRequest.Result.Success)
+                {
+                    onComplete?.Invoke(null,
+                        "Digest submission failed: " + RequestError(webRequest));
+                    yield break;
+                }
+                created = Parse<DigestJobResponse>(
+                    webRequest.downloadHandler.text);
+            }
+            if (created == null ||
+                string.IsNullOrWhiteSpace(created.digestJobId))
+            {
+                onComplete?.Invoke(null,
+                    "Digest service returned an invalid job.");
+                yield break;
+            }
+
+            while (true)
+            {
+                DigestJobResponse status;
+                using (UnityWebRequest webRequest = UnityWebRequest.Get(
+                    Api("/digest-jobs/" +
+                        UnityWebRequest.EscapeURL(created.digestJobId))))
+                {
+                    activeRequest = webRequest;
+                    webRequest.timeout = timeoutSeconds;
+                    yield return webRequest.SendWebRequest();
+                    activeRequest = null;
+                    if (webRequest.result != UnityWebRequest.Result.Success)
+                    {
+                        onComplete?.Invoke(null,
+                            "Digest polling failed: " +
+                                RequestError(webRequest));
+                        yield break;
+                    }
+                    status = Parse<DigestJobResponse>(
+                        webRequest.downloadHandler.text);
+                }
+                if (status == null)
+                {
+                    onComplete?.Invoke(null,
+                        "Digest service returned an invalid status.");
+                    yield break;
+                }
+                if (string.Equals(status.status, "completed",
+                    StringComparison.OrdinalIgnoreCase))
+                {
+                    onComplete?.Invoke(status.digest, null);
+                    yield break;
+                }
+                if (string.Equals(status.status, "failed",
+                    StringComparison.OrdinalIgnoreCase))
+                {
+                    onComplete?.Invoke(null,
+                        string.IsNullOrWhiteSpace(status.error)
+                            ? "Digest generation failed."
+                            : status.error);
+                    yield break;
+                }
+                yield return new WaitForSecondsRealtime(
+                    pollIntervalSeconds);
             }
         }
 

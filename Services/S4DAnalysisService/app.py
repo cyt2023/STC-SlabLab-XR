@@ -3,16 +3,23 @@ from __future__ import annotations
 import os
 import uuid
 import json
+import threading
+from io import BytesIO
 from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
 import numpy as np
 from fastapi import FastAPI, HTTPException, Query, Response
+from PIL import Image
 from pydantic import BaseModel
 
-from .matplot_contract import build_matplotagent_grid_package
+from .matplot_contract import (
+    build_matplotagent_cell_packages,
+    build_matplotagent_grid_package,
+)
 from .matplot_gateway import MatPlotAgentGateway
+from .digest import build_deterministic_digest
 from .models import (
     FacetGridRequest,
     IntentResolution,
@@ -43,11 +50,16 @@ SNAPSHOT_ROOT = Path(
 
 @dataclass(frozen=True)
 class SubmittedJob:
-    remote_job_id: str
+    remote_jobs: dict[str, str]
     snapshot_id: str
+    cell_order: tuple[str, ...]
+    columns: int
+    rows: int
 
 
 _submitted_jobs: dict[str, SubmittedJob] = {}
+_digest_jobs: dict[str, dict[str, object]] = {}
+_digest_lock = threading.Lock()
 snapshot_store = SnapshotStore(SNAPSHOT_ROOT)
 
 app = FastAPI(title="S4D Canvas Analysis Service", version="0.1.0")
@@ -118,6 +130,9 @@ def resolve_intent_text(request: IntentResolutionRequest) -> IntentResolution:
     marked as a fallback for user confirmation.
     """
     text = " ".join(request.text.strip().split())
+    empty_input = not text
+    if empty_input:
+        text = "Compare the distribution across all cells."
     folded = text.casefold()
     matches: list[tuple[int, int, str, str]] = []
     for priority, (task, label, keywords) in enumerate(_INTENT_RULES):
@@ -126,8 +141,10 @@ def resolve_intent_text(request: IntentResolutionRequest) -> IntentResolution:
             matches.append((score, -priority, task, label))
     if matches:
         score, _, task, label = max(matches)
-        used_fallback = False
-        confidence = min(0.98, 0.68 + 0.10 * (score - 1))
+        used_fallback = empty_input
+        confidence = 0.45 if empty_input else min(
+            0.98, 0.68 + 0.10 * (score - 1)
+        )
     else:
         task = "characterize_distribution"
         label = "CHARACTERIZE DISTRIBUTION"
@@ -339,15 +356,19 @@ def preview_atlas(request: FacetGridRequest) -> Response:
 
 @app.post("/analysis/materialize")
 def materialize(request: FacetGridRequest) -> dict[str, object]:
-    """Prepare the complete Grid and submit it to mandatory MatPlotAgent."""
+    """Prepare the Grid and submit bounded, independent MatPlotAgent cells."""
     manifest_path = require_manifest(request.datasetId)
     local_job_id = uuid.uuid4().hex
     try:
         result = RawVolumeReader(manifest_path).materialize_grid(request)
-        package = build_matplotagent_grid_package(
+        packages = build_matplotagent_cell_packages(
             JOB_ROOT / local_job_id, request, result
         )
-        submitted = MatPlotAgentGateway(MATPLOT_URL).submit(package)
+        gateway = MatPlotAgentGateway(MATPLOT_URL)
+        submitted_cells = {
+            cell_id: gateway.submit(package)
+            for cell_id, package in packages.items()
+        }
     except httpx.HTTPError as exc:
         raise HTTPException(
             status_code=503,
@@ -362,9 +383,20 @@ def materialize(request: FacetGridRequest) -> dict[str, object]:
         request,
         result,
         local_job_id,
-        submitted.job_id,
+        ",".join(job.job_id for job in submitted_cells.values()),
     )
-    job = SubmittedJob(submitted.job_id, snapshot_id)
+    remote_jobs = {
+        cell_id: submitted.job_id
+        for cell_id, submitted in submitted_cells.items()
+    }
+    cell_order = tuple(packages)
+    job = SubmittedJob(
+        remote_jobs=remote_jobs,
+        snapshot_id=snapshot_id,
+        cell_order=cell_order,
+        columns=len(request.timeBuckets),
+        rows=len(request.depthBuckets),
+    )
     _submitted_jobs[local_job_id] = job
     job_path = JOB_ROOT / local_job_id / "s4d_job.json"
     job_path.parent.mkdir(parents=True, exist_ok=True)
@@ -372,8 +404,11 @@ def materialize(request: FacetGridRequest) -> dict[str, object]:
         json.dumps(
             {
                 "jobId": local_job_id,
-                "remoteJobId": submitted.job_id,
+                "remoteJobs": remote_jobs,
                 "snapshotId": snapshot_id,
+                "cellOrder": cell_order,
+                "columns": len(request.timeBuckets),
+                "rows": len(request.depthBuckets),
             },
             indent=2,
         )
@@ -382,9 +417,10 @@ def materialize(request: FacetGridRequest) -> dict[str, object]:
     )
     return {
         "jobId": local_job_id,
-        "matplotAgentJobId": submitted.job_id,
+        "matplotAgentJobId": next(iter(remote_jobs.values()), ""),
+        "matplotAgentJobIds": remote_jobs,
         "snapshotId": snapshot_id,
-        "status": "submitted_to_matplotagent",
+        "status": "submitted_cells_to_matplotagent",
         "statusUrl": f"/jobs/{local_job_id}",
         "sharedScale": {
             "minimum": result.shared_minimum,
@@ -401,9 +437,18 @@ def require_submitted_job(job_id: str) -> SubmittedJob:
     job_path = JOB_ROOT / job_id / "s4d_job.json"
     if job_path.is_file():
         payload = json.loads(job_path.read_text(encoding="utf-8"))
+        remote_jobs = payload.get("remoteJobs")
+        if not remote_jobs and payload.get("remoteJobId"):
+            remote_jobs = {"grid": str(payload["remoteJobId"])}
         submitted = SubmittedJob(
-            remote_job_id=str(payload["remoteJobId"]),
+            remote_jobs={
+                str(cell_id): str(remote_id)
+                for cell_id, remote_id in dict(remote_jobs or {}).items()
+            },
             snapshot_id=str(payload["snapshotId"]),
+            cell_order=tuple(payload.get("cellOrder", remote_jobs or {"grid": ""})),
+            columns=int(payload.get("columns", 1)),
+            rows=int(payload.get("rows", 1)),
         )
         _submitted_jobs[job_id] = submitted
         return submitted
@@ -415,24 +460,73 @@ def require_submitted_job(job_id: str) -> SubmittedJob:
 @app.get("/jobs/{job_id}")
 def job_status(job_id: str) -> dict[str, object]:
     submitted = require_submitted_job(job_id)
+    gateway = MatPlotAgentGateway(MATPLOT_URL)
     try:
-        remote = MatPlotAgentGateway(MATPLOT_URL).status(submitted.remote_job_id)
+        remote_cells = {
+            cell_id: gateway.status(remote_id)
+            for cell_id, remote_id in submitted.remote_jobs.items()
+        }
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    status = str(remote.get("status", "")).lower()
-    if status == "completed":
+    statuses = [
+        str(remote.get("status", "")).lower()
+        for remote in remote_cells.values()
+    ]
+    if statuses and all(status == "completed" for status in statuses):
+        status = "completed"
         snapshot_store.set_status(submitted.snapshot_id, "completed")
-    elif status == "failed":
+    elif any(status == "failed" for status in statuses):
+        status = "failed"
+        errors = [
+            str(remote.get("error", "MatPlotAgent cell generation failed"))
+            for remote in remote_cells.values()
+            if str(remote.get("status", "")).lower() == "failed"
+        ]
         snapshot_store.set_status(
             submitted.snapshot_id,
             "failed",
-            str(remote.get("error", "MatPlotAgent generation failed")),
+            "; ".join(errors),
         )
+    elif any(status == "running" for status in statuses):
+        status = "running"
+    else:
+        status = "queued"
+    cell_states = []
+    for cell_id in submitted.cell_order:
+        remote = remote_cells[cell_id]
+        remote_status = str(remote.get("status", "queued")).lower()
+        cell_states.append(
+            {
+                "cellId": cell_id,
+                "status": remote_status,
+                "stage": remote.get("stage", remote_status),
+                "progress": float(remote.get("progress", 0.0)),
+                "error": remote.get("error", ""),
+                "panelUrl": (
+                    f"/jobs/{job_id}/cells/{cell_id}/panel"
+                    if remote_status == "completed"
+                    else ""
+                ),
+            }
+        )
+    progress = (
+        sum(float(remote.get("progress", 0.0)) for remote in remote_cells.values())
+        / max(1, len(remote_cells))
+    )
     return {
         "jobId": job_id,
-        "matplotAgentJobId": submitted.remote_job_id,
+        "matplotAgentJobId": next(iter(submitted.remote_jobs.values()), ""),
         "snapshotId": submitted.snapshot_id,
-        **remote,
+        "status": status,
+        "stage": (
+            f"{sum(state['status'] == 'completed' for state in cell_states)}"
+            f"/{len(cell_states)} cell panels ready"
+        ),
+        "progress": progress,
+        "error": next(
+            (state["error"] for state in cell_states if state["error"]), ""
+        ),
+        "cells": cell_states,
     }
 
 
@@ -440,8 +534,46 @@ def job_status(job_id: str) -> dict[str, object]:
 def job_panel(job_id: str) -> Response:
     submitted = require_submitted_job(job_id)
     try:
+        gateway = MatPlotAgentGateway(MATPLOT_URL)
+        images = []
+        for cell_id in submitted.cell_order:
+            content, _ = gateway.artifact(
+                submitted.remote_jobs[cell_id], "image"
+            )
+            with Image.open(BytesIO(content)) as source:
+                images.append(source.convert("RGB"))
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if not images:
+        raise HTTPException(status_code=404, detail="No cell panels are available")
+    cell_width = max(image.width for image in images)
+    cell_height = max(image.height for image in images)
+    atlas = Image.new(
+        "RGB",
+        (cell_width * submitted.columns, cell_height * submitted.rows),
+        "white",
+    )
+    for index, image in enumerate(images):
+        resized = image.resize((cell_width, cell_height), Image.Resampling.LANCZOS)
+        atlas.paste(
+            resized,
+            ((index % submitted.columns) * cell_width,
+             (index // submitted.columns) * cell_height),
+        )
+    stream = BytesIO()
+    atlas.save(stream, format="PNG")
+    return Response(content=stream.getvalue(), media_type="image/png")
+
+
+@app.get("/jobs/{job_id}/cells/{cell_id}/panel")
+def job_cell_panel(job_id: str, cell_id: str) -> Response:
+    submitted = require_submitted_job(job_id)
+    remote_id = submitted.remote_jobs.get(cell_id)
+    if remote_id is None:
+        raise HTTPException(status_code=404, detail=f"Unknown cell: {cell_id}")
+    try:
         content, content_type = MatPlotAgentGateway(MATPLOT_URL).artifact(
-            submitted.remote_job_id, "image"
+            remote_id, "image"
         )
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -452,12 +584,92 @@ def job_panel(job_id: str) -> Response:
 def job_chart_result(job_id: str) -> Response:
     submitted = require_submitted_job(job_id)
     try:
-        content, content_type = MatPlotAgentGateway(MATPLOT_URL).artifact(
-            submitted.remote_job_id, "metadata"
-        )
+        gateway = MatPlotAgentGateway(MATPLOT_URL)
+        cells = {}
+        for cell_id in submitted.cell_order:
+            content, _ = gateway.artifact(
+                submitted.remote_jobs[cell_id], "metadata"
+            )
+            cells[cell_id] = json.loads(content.decode("utf-8"))
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    return Response(content=content, media_type=content_type)
+    return Response(
+        content=json.dumps(
+            {
+                "cellOrder": submitted.cell_order,
+                "columns": submitted.columns,
+                "rows": submitted.rows,
+                "cells": cells,
+            }
+        ),
+        media_type="application/json",
+    )
+
+
+def _update_digest_job(digest_job_id: str, **values: object) -> None:
+    with _digest_lock:
+        _digest_jobs[digest_job_id].update(values)
+
+
+def _run_digest_job(digest_job_id: str, snapshot_id: str) -> None:
+    try:
+        _update_digest_job(
+            digest_job_id,
+            status="running",
+            stage="comparing cell evidence",
+            progress=0.35,
+        )
+        snapshot_metadata = snapshot_store.get(snapshot_id)
+        if snapshot_metadata.get("status") != "completed":
+            raise RuntimeError("Facet Grid snapshot is not completed")
+        digest = build_deterministic_digest(snapshot_metadata)
+        _update_digest_job(
+            digest_job_id,
+            status="completed",
+            stage="digest ready",
+            progress=1.0,
+            digest=digest,
+        )
+    except Exception as exc:
+        _update_digest_job(
+            digest_job_id,
+            status="failed",
+            stage="failed",
+            progress=1.0,
+            error=str(exc),
+        )
+
+
+@app.post("/jobs/{job_id}/digest", status_code=202)
+def create_digest_job(job_id: str) -> dict[str, object]:
+    submitted = require_submitted_job(job_id)
+    digest_job_id = uuid.uuid4().hex
+    state: dict[str, object] = {
+        "digestJobId": digest_job_id,
+        "s4dJobId": job_id,
+        "snapshotId": submitted.snapshot_id,
+        "status": "queued",
+        "stage": "queued",
+        "progress": 0.0,
+        "statusUrl": f"/digest-jobs/{digest_job_id}",
+    }
+    with _digest_lock:
+        _digest_jobs[digest_job_id] = state
+    threading.Thread(
+        target=_run_digest_job,
+        args=(digest_job_id, submitted.snapshot_id),
+        daemon=True,
+    ).start()
+    return dict(state)
+
+
+@app.get("/digest-jobs/{digest_job_id}")
+def digest_job_status(digest_job_id: str) -> dict[str, object]:
+    with _digest_lock:
+        state = _digest_jobs.get(digest_job_id)
+        if state is None:
+            raise HTTPException(status_code=404, detail="Unknown Digest job")
+        return dict(state)
 
 
 @app.get("/snapshots/{snapshot_id}")
