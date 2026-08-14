@@ -60,6 +60,9 @@ namespace UnityVolumeRendering
             if (controller == null || replacement == null)
                 return null;
 
+            if (Application.platform == RuntimePlatform.Android &&
+                renderMode == VolumeSTCubeRenderMode.Volume)
+                replacement.SetLightingEnabled(false);
             RenderState state = RenderState.Capture(controller);
             List<VolumeDataset> replacedDatasets = CollectReplacedDatasets(controller, replacement.dataset);
 
@@ -72,6 +75,9 @@ namespace UnityVolumeRendering
                 VolumeSTCubeDataLayout.XYZTimeSeries);
             VolumeSTCubeOriginalSceneAdapter.ApplyOpacityPreset(controller, opacity);
             state.Restore(controller);
+            if (Application.platform == RuntimePlatform.Android &&
+                renderMode == VolumeSTCubeRenderMode.Volume)
+                replacement.SetLightingEnabled(false);
             ReleaseDatasets(replacedDatasets);
             return replacement;
         }
@@ -97,6 +103,7 @@ namespace UnityVolumeRendering
         {
             for (int i = 0; i < datasets.Count; i++)
             {
+                datasets[i].ReleaseRuntimeTextures();
                 if (Application.isPlaying)
                     Object.Destroy(datasets[i]);
                 else

@@ -193,6 +193,53 @@ namespace UnityVolumeRendering
             return false;
         }
 
+        /// <summary>
+        /// Creates a view from dataset metadata that was already discovered by
+        /// VolumeSTCubeRawSliceReader. This avoids enumerating the same Quest
+        /// storage directory again when the user switches variables.
+        /// </summary>
+        public static bool TryCreateViewFromRawDataset(
+            VolumeSTCubeSliceDataset dataset,
+            VolumeSTCubeConfig config,
+            out VolumeSTCubeView view,
+            out string error)
+        {
+            view = null;
+            error = string.Empty;
+            if (dataset == null || dataset.RawPaths == null ||
+                dataset.RawPaths.Length == 0)
+            {
+                error = "The discovered RAW dataset contains no time files.";
+                return false;
+            }
+
+            VolumeSTCubeData data = new VolumeSTCubeData
+            {
+                datasetName = dataset.Name
+            };
+            data.rawFilePaths.AddRange(dataset.RawPaths);
+            if (dataset.IniPaths != null)
+                data.iniFilePaths.AddRange(dataset.IniPaths);
+
+            config = config != null
+                ? config.CopyForLoad()
+                : VolumeSTCubeConfig.Default(data.datasetName);
+            if (string.IsNullOrEmpty(config.datasetName))
+                config.datasetName = data.datasetName;
+            config.autoGroupUnderVolumeController = true;
+            config.dataLayout = VolumeSTCubeDataLayoutDetector.Resolve(
+                data, config.dataLayout);
+
+            VolumeSTCubeOriginalSceneAdapter.ClearExistingVolumes(
+                VolumeSTCubeOriginalSceneAdapter.EnsureController());
+            view = CreateView(data, config);
+            if (view != null)
+                return true;
+
+            error = "The discovered RAW dataset could not be loaded.";
+            return false;
+        }
+
         public static VolumeSTCubeView CreateViewFromPoints(
             IList<float> x,
             IList<float> y,

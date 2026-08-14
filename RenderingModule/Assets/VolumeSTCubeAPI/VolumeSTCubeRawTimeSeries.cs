@@ -260,6 +260,12 @@ namespace UnityVolumeRendering
 
         private void StartNeighbourPreload()
         {
+            // Standalone Quest has much less graphics headroom than desktop. A
+            // neighbour preload creates another complete 3D texture while the current
+            // one is still resident, which is enough to trigger the headset's low
+            // memory guard for the supplied datasets.
+            if (Application.platform == RuntimePlatform.Android)
+                return;
             int neighbourIndex = GetNeighbourIndex();
             if (neighbourIndex >= 0)
                 StartBackgroundLoad(neighbourIndex);
@@ -284,6 +290,7 @@ namespace UnityVolumeRendering
         {
             if (dataset == null)
                 return;
+            dataset.ReleaseRuntimeTextures();
             if (Application.isPlaying)
                 UnityEngine.Object.Destroy(dataset);
             else

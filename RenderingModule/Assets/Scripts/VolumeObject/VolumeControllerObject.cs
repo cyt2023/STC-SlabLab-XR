@@ -75,7 +75,7 @@ namespace UnityVolumeRendering
         public float originalSceneLayerYOffset = 0.0f;
         public Vector2 originalSceneHorizontalOffset = Vector2.zero;
         public Vector2 originalSceneHorizontalScale = Vector2.one;
-        // ¼ÆËãäÖÈ¾Ìå¸ß¶È
+        // è®¡ç®—æ¸²æŸ“ä½“é«˜åº¦
         [SerializeField, HideInInspector]
         private float volumeHeight = 0;
 
@@ -86,7 +86,7 @@ namespace UnityVolumeRendering
         public void Awake()
         {
             meshRenderers = new MeshRenderer[transform.childCount];
-            //  ÔÚ×ÓÀàÖĞÕÒµ½ËùÓĞµÄVolumeContainerObject
+            //  åœ¨å­ç±»ä¸­æ‰¾åˆ°æ‰€æœ‰çš„VolumeContainerObject
             for (int i = 0; i < transform.childCount; i++)
             {
                 meshRenderers[i] = transform.GetChild(i).GetChild(0).GetComponent<MeshRenderer>();
@@ -97,7 +97,9 @@ namespace UnityVolumeRendering
             }
             if (meshRenderers.Length == 0)
             {
-                Debug.LogError("No VolumeRenderedObject found in children of VolumeControllerObject");
+                // XYZ+Time streaming intentionally creates the controller before
+                // its selected frame finishes loading in the background.
+                volumeContainerObjects = new VolumeRenderedObject[0];
                 return;
             }
             transferFunction = volumeContainerObjects[0].transferFunction;
@@ -264,7 +266,7 @@ namespace UnityVolumeRendering
             return meshRenderers[meshRenderers.Length - 1].transform.position.y + GetHeight() / 2 / meshRenderers.Length;
         }
 
-        // ÕûÌåÌáÉıÌåµÄÍ¸Ã÷¶È
+        // æ•´ä½“æå‡ä½“çš„é€æ˜åº¦
         public void SetOpacity(float opacity)
         {
             opacity -= 0.5f;
@@ -437,16 +439,27 @@ namespace UnityVolumeRendering
         private async Task UpdateMaterialPropertiesAsync(IProgressHandler progressHandler = null)
         {
             await updateMatLock.WaitAsync();
-            for (int i = 0; i < meshRenderers.Length; i++)
+            try
             {
-                MeshRenderer meshRenderer = meshRenderers[i];
-                bool useGradientTexture = tfRenderMode == TFRenderMode.TF2D || renderMode == RenderMode.DirectVolumeRendering || renderMode == RenderMode.IsosurfaceRendering;
-                Texture3D texture = useGradientTexture ? await volumeContainerObjects[i].dataset.GetGradientTextureAsync(progressHandler) : null;
-                meshRenderer.sharedMaterial.SetTexture("_GradientTex", texture);
+                for (int i = 0; i < meshRenderers.Length; i++)
+                {
+                    MeshRenderer meshRenderer = meshRenderers[i];
+                    bool useGradientTexture = Application.platform != RuntimePlatform.Android &&
+                        (tfRenderMode == TFRenderMode.TF2D ||
+                         renderMode == RenderMode.DirectVolumeRendering ||
+                         renderMode == RenderMode.IsosurfaceRendering);
+                    Texture3D texture = useGradientTexture
+                        ? await volumeContainerObjects[i].dataset.GetGradientTextureAsync(progressHandler)
+                        : null;
+                    meshRenderer.sharedMaterial.SetTexture("_GradientTex", texture);
 
-                UpdateMatInternal(i);
+                    UpdateMatInternal(i);
+                }
             }
-            updateMatLock.Release();
+            finally
+            {
+                updateMatLock.Release();
+            }
         }
 
         private void UpdateMatInternal(int index)
@@ -509,15 +522,15 @@ namespace UnityVolumeRendering
             meshRenderers[index].sharedMaterial.SetFloat("_CircleY", highlightPosition.y);
             meshRenderers[index].sharedMaterial.SetFloat("_CircleRadius", highlightRadius);
 
-            //  Cliped HeightĞèÒª·Ö¿é¼ÆËã
-            //  Èç¹ûindex < floor(cliped_height * meshRenderers.Length), index_height = 1
-            //  Èç¹ûindex > floor(cliped_height * meshRenderers.Length), index_height = 0
-            //  Èç¹ûindex = floor(cliped_height * meshRenderers.Length), index_height = 1 - frac(cliped_height * meshRenderers.Length)
+            //  Cliped Heightéœ€è¦åˆ†å—è®¡ç®—
+            //  å¦‚æœindex < floor(cliped_height * meshRenderers.Length), index_height = 1
+            //  å¦‚æœindex > floor(cliped_height * meshRenderers.Length), index_height = 0
+            //  å¦‚æœindex = floor(cliped_height * meshRenderers.Length), index_height = 1 - frac(cliped_height * meshRenderers.Length)
             float index_heightX;
             float index_heightY;
             float clipedHeightBottom = clipedHeightWindow.x;
             float clipedHeightTop = clipedHeightWindow.y;
-            //  ÅĞ¶Ïµ×²¿²ÃÇĞ
+            //  åˆ¤æ–­åº•éƒ¨è£åˆ‡
             if (index < Mathf.Floor(clipedHeightBottom * meshRenderers.Length))
             {
                 index_heightX = 1;
@@ -531,7 +544,7 @@ namespace UnityVolumeRendering
                 index_heightX = (clipedHeightBottom * meshRenderers.Length - Mathf.Floor(clipedHeightBottom * meshRenderers.Length));
             }
 
-            //  ÅĞ¶Ï¶¥²¿²ÃÇĞ
+            //  åˆ¤æ–­é¡¶éƒ¨è£åˆ‡
             if (index < Mathf.Floor(clipedHeightTop * meshRenderers.Length))
             {
                 index_heightY = 1;
@@ -546,7 +559,7 @@ namespace UnityVolumeRendering
                 index_heightY = (clipedHeightTop * meshRenderers.Length - Mathf.Floor(clipedHeightTop * meshRenderers.Length));
             }
 
-            //  Èç¹ûindex_heightX = 1 »òÕß index_heightY = 0, Ôò²»äÖÈ¾
+            //  å¦‚æœindex_heightX = 1 æˆ–è€… index_heightY = 0, åˆ™ä¸æ¸²æŸ“
             if(index_heightX == 1 || index_heightY == 0)
             {
                 volumeContainerObjects[index].gameObject.SetActive(false);

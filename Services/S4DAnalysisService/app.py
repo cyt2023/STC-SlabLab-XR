@@ -1,17 +1,19 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import uuid
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
 import numpy as np
-from fastapi import FastAPI, HTTPException, Query, Response
-from PIL import Image
+from fastapi import FastAPI, File, HTTPException, Query, Response, UploadFile
+from PIL import Image, ImageDraw, ImageOps
 from pydantic import BaseModel
 
 from .matplot_contract import (
@@ -19,7 +21,7 @@ from .matplot_contract import (
     build_matplotagent_grid_package,
 )
 from .matplot_gateway import MatPlotAgentGateway
-from .digest import build_deterministic_digest
+from .digest import build_deterministic_digest, build_llm_digest
 from .models import (
     FacetGridRequest,
     IntentResolution,
@@ -40,6 +42,9 @@ JOB_ROOT = Path(
     )
 )
 MATPLOT_URL = os.getenv("S4D_MATPLOT_URL", "http://127.0.0.1:8010")
+MATPLOT_SUBMIT_CONCURRENCY = max(
+    1, int(os.getenv("S4D_MATPLOT_SUBMIT_CONCURRENCY", "9"))
+)
 SNAPSHOT_ROOT = Path(
     os.getenv(
         "S4D_SNAPSHOT_ROOT",
@@ -62,7 +67,94 @@ _digest_jobs: dict[str, dict[str, object]] = {}
 _digest_lock = threading.Lock()
 snapshot_store = SnapshotStore(SNAPSHOT_ROOT)
 
+_voice_model = None
+_voice_model_lock = threading.Lock()
+
+
+def _transcribe_locally(audio: bytes, suffix: str) -> tuple[str, str]:
+    """Run a CPU Whisper fallback when the configured cloud service is unavailable."""
+    global _voice_model
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError as exc:
+        raise RuntimeError(
+            "Local speech recognition is not installed (pip install faster-whisper)."
+        ) from exc
+
+    with _voice_model_lock:
+        if _voice_model is None:
+            model_name = os.getenv("VOICE_LOCAL_MODEL", "base")
+            _voice_model = WhisperModel(model_name, device="cpu", compute_type="int8")
+        model = _voice_model
+
+    temp_path = ""
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix or ".wav") as temp_audio:
+            temp_audio.write(audio)
+            temp_path = temp_audio.name
+        segments, _ = model.transcribe(
+            temp_path,
+            beam_size=5,
+            vad_filter=True,
+            condition_on_previous_text=False,
+        )
+        text = " ".join(segment.text.strip() for segment in segments).strip()
+        return text, f"faster-whisper/{os.getenv('VOICE_LOCAL_MODEL', 'base')}"
+    finally:
+        if temp_path:
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+
 app = FastAPI(title="S4D Canvas Analysis Service", version="0.1.0")
+
+
+@app.post("/speech/transcribe")
+async def transcribe_speech(file: UploadFile = File(...)) -> dict[str, str]:
+    """Transcribe a short Quest microphone recording.
+
+    Quest headsets do not consistently ship an Android RecognitionService, so
+    the XR client records locally and sends a WAV clip here.  Speech is kept
+    separate from MatPlot generation and returns only editable task text.
+    """
+    audio = await file.read()
+    if len(audio) < 64:
+        raise HTTPException(status_code=400, detail="The audio recording is empty.")
+    if len(audio) > 12 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="The audio recording is too large.")
+
+    key = os.getenv("VOICE_OPENAI_API_KEY") or os.getenv("OPENAI_API_KEY")
+    base_url = os.getenv("VOICE_OPENAI_BASE_URL", "https://api.openai.com/v1")
+    model = os.getenv("VOICE_TRANSCRIBE_MODEL", "gpt-4o-mini-transcribe")
+    text = ""
+    used_model = model
+    cloud_error = ""
+    if key and os.getenv("VOICE_LOCAL_FIRST", "0") != "1":
+        try:
+            from openai import OpenAI
+
+            client = OpenAI(api_key=key, base_url=base_url)
+            result = client.audio.transcriptions.create(
+                model=model,
+                file=(file.filename or "quest-voice.wav", audio, file.content_type or "audio/wav"),
+            )
+            text = str(getattr(result, "text", "") or "").strip()
+        except Exception as exc:
+            cloud_error = str(exc)[:240]
+
+    if not text:
+        try:
+            suffix = Path(file.filename or "quest-voice.wav").suffix or ".wav"
+            text, used_model = _transcribe_locally(audio, suffix)
+        except Exception as exc:
+            detail = f"Local speech recognition failed: {str(exc)[:220]}"
+            if cloud_error:
+                detail += f" Cloud service also failed: {cloud_error}"
+            raise HTTPException(status_code=502, detail=detail) from exc
+    if not text:
+        raise HTTPException(status_code=422, detail="No speech was recognized.")
+    return {"text": text, "model": used_model}
 
 
 class ValidationRequest(BaseModel):
@@ -140,7 +232,15 @@ def resolve_intent_text(request: IntentResolutionRequest) -> IntentResolution:
         if score:
             matches.append((score, -priority, task, label))
     if matches:
-        score, _, task, label = max(matches)
+        # Distribution words such as "compare" and "where" are generic. A
+        # sentence such as "compare where the hotspots occur" must retain its
+        # more specific anomaly intent even when it contains several generic
+        # comparison words.
+        specific_matches = [
+            match for match in matches
+            if match[2] != "characterize_distribution"
+        ]
+        score, _, task, label = max(specific_matches or matches)
         used_fallback = empty_input
         confidence = 0.45 if empty_input else min(
             0.98, 0.68 + 0.10 * (score - 1)
@@ -324,6 +424,7 @@ def prepare_matplot_job(request: FacetGridRequest) -> dict[str, object]:
                 "validFraction": cell.valid_fraction,
                 "framesUsed": list(cell.frames_used),
                 "depthIndices": list(cell.depth_indices),
+                "variableId": cell.variable_id or request.variableId,
             }
             for cell in result.cells
         ],
@@ -364,11 +465,23 @@ def materialize(request: FacetGridRequest) -> dict[str, object]:
         packages = build_matplotagent_cell_packages(
             JOB_ROOT / local_job_id, request, result
         )
-        gateway = MatPlotAgentGateway(MATPLOT_URL)
-        submitted_cells = {
-            cell_id: gateway.submit(package)
-            for cell_id, package in packages.items()
-        }
+        # Submit every independent Facet cell together. MatPlotAgent applies its
+        # own bounded generation semaphore, so this removes the avoidable
+        # serial upload/start delay without letting Unity or Quest own nine
+        # heavyweight generation tasks.
+        package_items = list(packages.items())
+
+        def submit_cell(
+            item: tuple[str, object],
+        ) -> tuple[str, object]:
+            cell_id, package = item
+            submitted = MatPlotAgentGateway(MATPLOT_URL).submit(package)
+            return cell_id, submitted
+
+        with ThreadPoolExecutor(
+            max_workers=min(MATPLOT_SUBMIT_CONCURRENCY, len(package_items))
+        ) as executor:
+            submitted_cells = dict(executor.map(submit_cell, package_items))
     except httpx.HTTPError as exc:
         raise HTTPException(
             status_code=503,
@@ -546,23 +659,62 @@ def job_panel(job_id: str) -> Response:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     if not images:
         raise HTTPException(status_code=404, detail="No cell panels are available")
-    cell_width = max(image.width for image in images)
-    cell_height = max(image.height for image in images)
-    atlas = Image.new(
-        "RGB",
-        (cell_width * submitted.columns, cell_height * submitted.rows),
-        "white",
-    )
-    for index, image in enumerate(images):
-        resized = image.resize((cell_width, cell_height), Image.Resampling.LANCZOS)
-        atlas.paste(
-            resized,
-            ((index % submitted.columns) * cell_width,
-             (index // submitted.columns) * cell_height),
-        )
+    atlas = _compose_cell_atlas(images, submitted.columns, submitted.rows)
     stream = BytesIO()
     atlas.save(stream, format="PNG")
     return Response(content=stream.getvalue(), media_type="image/png")
+
+
+def _compose_cell_atlas(
+    images: list[Image.Image],
+    columns: int,
+    rows: int,
+    *,
+    cell_size: tuple[int, int] = (640, 420),
+    gutter: int = 10,
+) -> Image.Image:
+    """Place arbitrary MatPlot outputs in stable, bordered grid cells.
+
+    MatPlotAgent is intentionally free to choose figure dimensions.  Stretching
+    every result to the largest returned width/height made a single panoramic
+    result flatten the entire 3 x 3 matrix.  Each artifact is now aspect-fit in
+    a canonical card so rows, columns, and cell provenance remain legible.
+    """
+    cell_width, cell_height = cell_size
+    atlas = Image.new(
+        "RGB",
+        (
+            columns * cell_width + (columns + 1) * gutter,
+            rows * cell_height + (rows + 1) * gutter,
+        ),
+        (5, 15, 20),
+    )
+    draw = ImageDraw.Draw(atlas)
+    for index, source in enumerate(images):
+        fitted = ImageOps.contain(
+            source.convert("RGB"),
+            (cell_width - 12, cell_height - 12),
+            Image.Resampling.LANCZOS,
+        )
+        column = index % columns
+        row = index // columns
+        left = gutter + column * (cell_width + gutter)
+        top = gutter + row * (cell_height + gutter)
+        draw.rounded_rectangle(
+            (left, top, left + cell_width, top + cell_height),
+            radius=8,
+            fill="white",
+            outline=(0, 214, 230),
+            width=4,
+        )
+        atlas.paste(
+            fitted,
+            (
+                left + (cell_width - fitted.width) // 2,
+                top + (cell_height - fitted.height) // 2,
+            ),
+        )
+    return atlas
 
 
 @app.get("/jobs/{job_id}/cells/{cell_id}/panel")
@@ -593,6 +745,30 @@ def job_chart_result(job_id: str) -> Response:
             cells[cell_id] = json.loads(content.decode("utf-8"))
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    snapshot = snapshot_store.get(submitted.snapshot_id)
+    cell_statistics = []
+    for cell in snapshot.get("cells", []):
+        # Coverage alone is not an authoritative statistic. Some legacy
+        # snapshots recorded validFraction but omitted min/mean/max; treating
+        # those omitted fields as zero creates false Highest/Lowest findings.
+        valid_fraction = float(cell.get("validFraction", 0.0) or 0.0)
+        has_statistics = all(
+            key in cell for key in ("minimum", "mean", "maximum")
+        )
+        legacy_has_data = has_statistics and valid_fraction > 0.0
+        has_data = bool(cell.get("hasData", legacy_has_data)) and has_statistics
+        valid_count = int(cell.get("validCount", 1 if has_data else 0) or 0)
+        cell_statistics.append(
+            {
+                "cellId": cell["cellId"],
+                "minimum": cell.get("minimum", 0.0),
+                "mean": cell.get("mean", 0.0),
+                "maximum": cell.get("maximum", 0.0),
+                "validFraction": valid_fraction,
+                "validCount": valid_count,
+                "hasData": has_data,
+            }
+        )
     return Response(
         content=json.dumps(
             {
@@ -600,6 +776,7 @@ def job_chart_result(job_id: str) -> Response:
                 "columns": submitted.columns,
                 "rows": submitted.rows,
                 "cells": cells,
+                "cellStatistics": cell_statistics,
             }
         ),
         media_type="application/json",
@@ -611,7 +788,33 @@ def _update_digest_job(digest_job_id: str, **values: object) -> None:
         _digest_jobs[digest_job_id].update(values)
 
 
-def _run_digest_job(digest_job_id: str, snapshot_id: str) -> None:
+def _digest_grid_montage(job_id: str) -> bytes | None:
+    submitted = _submitted_jobs.get(job_id)
+    if submitted is None:
+        return None
+    gateway = MatPlotAgentGateway(MATPLOT_URL)
+    images: list[Image.Image] = []
+    for cell_id in submitted.cell_order:
+        content, _ = gateway.artifact(submitted.remote_jobs[cell_id], "image")
+        with Image.open(BytesIO(content)) as source:
+            image = source.convert("RGB")
+            image.thumbnail((360, 280), Image.Resampling.LANCZOS)
+            images.append(image.copy())
+    if not images:
+        return None
+    montage = _compose_cell_atlas(
+        images,
+        submitted.columns,
+        submitted.rows,
+        cell_size=(360, 280),
+        gutter=6,
+    )
+    stream = BytesIO()
+    montage.save(stream, format="JPEG", quality=82, optimize=True)
+    return stream.getvalue()
+
+
+def _run_digest_job(digest_job_id: str, snapshot_id: str, job_id: str) -> None:
     try:
         _update_digest_job(
             digest_job_id,
@@ -622,7 +825,19 @@ def _run_digest_job(digest_job_id: str, snapshot_id: str) -> None:
         snapshot_metadata = snapshot_store.get(snapshot_id)
         if snapshot_metadata.get("status") != "completed":
             raise RuntimeError("Facet Grid snapshot is not completed")
-        digest = build_deterministic_digest(snapshot_metadata)
+        _update_digest_job(
+            digest_job_id,
+            stage="AI comparing nine MatPlot panels",
+            progress=0.58,
+        )
+        try:
+            digest = build_llm_digest(
+                snapshot_metadata,
+                _digest_grid_montage(job_id),
+            )
+        except Exception as exc:
+            digest = build_deterministic_digest(snapshot_metadata)
+            digest["generatedBy"] = "deterministic-fallback: " + str(exc)[:180]
         _update_digest_job(
             digest_job_id,
             status="completed",
@@ -657,7 +872,7 @@ def create_digest_job(job_id: str) -> dict[str, object]:
         _digest_jobs[digest_job_id] = state
     threading.Thread(
         target=_run_digest_job,
-        args=(digest_job_id, submitted.snapshot_id),
+        args=(digest_job_id, submitted.snapshot_id, job_id),
         daemon=True,
     ).start()
     return dict(state)
@@ -692,6 +907,19 @@ def snapshot_aggregate_volume(snapshot_id: str, cell_id: str) -> Response:
     if finite.size == 0:
         raise HTTPException(status_code=422, detail="Ground volume contains no valid values")
     contiguous = np.ascontiguousarray(values, dtype="<f4")
+    valid = np.isfinite(contiguous)
+    reconstructed_sum = np.where(valid, contiguous, 0.0).sum(
+        axis=0, dtype=np.float64
+    )
+    reconstructed_count = valid.sum(axis=0)
+    reconstructed = np.full(reconstructed_count.shape, np.nan, dtype=np.float64)
+    np.divide(
+        reconstructed_sum,
+        reconstructed_count,
+        out=reconstructed,
+        where=reconstructed_count > 0,
+    )
+    reconstructed_finite = reconstructed[np.isfinite(reconstructed)]
     z, y, x = contiguous.shape
     return Response(
         content=contiguous.tobytes(order="C"),
@@ -704,7 +932,16 @@ def snapshot_aggregate_volume(snapshot_id: str, cell_id: str) -> Response:
                 str(index) for index in cell["depthIndices"]
             ),
             "X-S4D-Min": str(float(finite.min())),
+            "X-S4D-Mean": str(float(finite.mean())),
+            "X-S4D-Cell-Mean": str(float(cell.get("mean", 0.0))),
+            "X-S4D-Reconstructed-Mean": str(
+                float(reconstructed_finite.mean())
+                if reconstructed_finite.size else 0.0
+            ),
             "X-S4D-Max": str(float(finite.max())),
+            "X-S4D-Valid-Fraction": str(
+                float(cell.get("groundValidFraction", cell.get("validFraction", 0.0)))
+            ),
             "X-S4D-Missing": "NaN",
         },
     )

@@ -49,6 +49,31 @@ namespace UnityVolumeRendering
         private SemaphoreSlim createDataTextureLock = new SemaphoreSlim(1, 1);
         private SemaphoreSlim createGradientTextureLock = new SemaphoreSlim(1, 1);
 
+        /// <summary>
+        /// Releases runtime-only GPU textures owned by this dataset. Destroying the
+        /// ScriptableObject alone does not reliably reclaim these generated textures
+        /// before the next large time frame is uploaded on standalone XR devices.
+        /// </summary>
+        public void ReleaseRuntimeTextures()
+        {
+            if (dataTexture != null)
+            {
+                if (Application.isPlaying)
+                    Destroy(dataTexture);
+                else
+                    DestroyImmediate(dataTexture);
+                dataTexture = null;
+            }
+            if (gradientTexture != null)
+            {
+                if (Application.isPlaying)
+                    Destroy(gradientTexture);
+                else
+                    DestroyImmediate(gradientTexture);
+                gradientTexture = null;
+            }
+        }
+
         [SerializeField, FormerlySerializedAs("scaleX")]
         private float scaleX_deprecated = 1.0f;
         [SerializeField, FormerlySerializedAs("scaleY")]

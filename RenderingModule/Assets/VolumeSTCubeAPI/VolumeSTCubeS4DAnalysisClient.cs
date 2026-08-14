@@ -12,6 +12,9 @@ namespace UnityVolumeRendering
         public string id;
         public string label;
         public int[] indices;
+        // Optional variable override used when Variable is a Facet Grid axis.
+        // Legacy Time x Depth requests leave it empty.
+        public string variableId;
     }
 
     [Serializable]
@@ -30,6 +33,7 @@ namespace UnityVolumeRendering
         public S4DIndexBucketRequest[] depthBuckets;
         public S4DDimensionRoleRequest[] dimensionRoles;
         public string rawIntent;
+        public string analysisQuestion;
         public string analyticTask = "characterize_distribution";
         public string[] requestedCellIds;
         public bool hasSharedScaleOverride;
@@ -59,6 +63,26 @@ namespace UnityVolumeRendering
         public Texture2D Panel;
         public string ChartResultJson;
         public S4DSharedScale SharedScale;
+        public S4DCellStatistic[] CellStatistics;
+    }
+
+    [Serializable]
+    public sealed class S4DCellStatistic
+    {
+        public string cellId;
+        public float minimum;
+        public float mean;
+        public float maximum;
+        public float validFraction;
+        public int validCount;
+        public bool hasData;
+    }
+
+    [Serializable]
+    internal sealed class S4DChartResultEnvelope
+    {
+        public string[] cellOrder;
+        public S4DCellStatistic[] cellStatistics;
     }
 
     [Serializable]
@@ -96,7 +120,11 @@ namespace UnityVolumeRendering
         public int DimZ;
         public int[] DepthIndices;
         public float Minimum;
+        public float Mean;
         public float Maximum;
+        public float ValidFraction;
+        public float SnapshotCellMean;
+        public float ReconstructedCellMean;
     }
 
     [Serializable]
@@ -126,6 +154,13 @@ namespace UnityVolumeRendering
     /// </summary>
     public sealed class VolumeSTCubeS4DAnalysisClient
     {
+        [Serializable]
+        private sealed class SpeechTranscriptionResponse
+        {
+            public string text;
+            public string model;
+        }
+
         [Serializable]
         private sealed class MaterializeResponse
         {
@@ -487,6 +522,8 @@ namespace UnityVolumeRendering
                 chartResultJson = webRequest.downloadHandler.text;
             }
 
+            S4DChartResultEnvelope chartEnvelope =
+                JsonUtility.FromJson<S4DChartResultEnvelope>(chartResultJson);
             onComplete?.Invoke(new S4DFacetGridResult
             {
                 Succeeded = true,
@@ -500,6 +537,9 @@ namespace UnityVolumeRendering
                     : created.snapshotId,
                 Panel = panel,
                 ChartResultJson = chartResultJson,
+                CellStatistics = chartEnvelope != null
+                    ? chartEnvelope.cellStatistics
+                    : null,
                 SharedScale = created.sharedScale
             });
         }
@@ -571,10 +611,27 @@ namespace UnityVolumeRendering
                     System.Globalization.CultureInfo.InvariantCulture,
                     out float minimum);
                 float.TryParse(
+                    webRequest.GetResponseHeader("X-S4D-Mean"),
+                    System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out float mean);
+                float.TryParse(
                     webRequest.GetResponseHeader("X-S4D-Max"),
                     System.Globalization.NumberStyles.Float,
                     System.Globalization.CultureInfo.InvariantCulture,
                     out float maximum);
+                float.TryParse(webRequest.GetResponseHeader("X-S4D-Valid-Fraction"),
+                    System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out float validFraction);
+                float.TryParse(webRequest.GetResponseHeader("X-S4D-Cell-Mean"),
+                    System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out float snapshotCellMean);
+                float.TryParse(webRequest.GetResponseHeader("X-S4D-Reconstructed-Mean"),
+                    System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out float reconstructedCellMean);
                 onComplete?.Invoke(new S4DGroundVolumeResult
                 {
                     Succeeded = true,
@@ -584,8 +641,49 @@ namespace UnityVolumeRendering
                     DimZ = dimZ,
                     DepthIndices = depthIndices,
                     Minimum = minimum,
-                    Maximum = maximum
+                    Mean = mean,
+                    Maximum = maximum,
+                    ValidFraction = validFraction,
+                    SnapshotCellMean = snapshotCellMean,
+                    ReconstructedCellMean = reconstructedCellMean
                 });
+            }
+        }
+
+        public IEnumerator TranscribeAudio(
+            byte[] wavBytes,
+            Action<string, string> onComplete)
+        {
+            if (wavBytes == null || wavBytes.Length < 64)
+            {
+                onComplete?.Invoke(null, "The microphone recording is empty.");
+                yield break;
+            }
+
+            WWWForm form = new WWWForm();
+            form.AddBinaryData("file", wavBytes, "quest-voice.wav", "audio/wav");
+            using (UnityWebRequest webRequest = UnityWebRequest.Post(
+                Api("/speech/transcribe"), form))
+            {
+                activeRequest = webRequest;
+                webRequest.timeout = Mathf.Max(timeoutSeconds, 90);
+                yield return webRequest.SendWebRequest();
+                activeRequest = null;
+                if (webRequest.result != UnityWebRequest.Result.Success)
+                {
+                    onComplete?.Invoke(null,
+                        "Voice transcription failed: " + RequestError(webRequest));
+                    yield break;
+                }
+                SpeechTranscriptionResponse response =
+                    Parse<SpeechTranscriptionResponse>(webRequest.downloadHandler.text);
+                if (response == null || string.IsNullOrWhiteSpace(response.text))
+                {
+                    onComplete?.Invoke(null,
+                        "No speech was recognized. Try again or use TYPE.");
+                    yield break;
+                }
+                onComplete?.Invoke(response.text.Trim(), null);
             }
         }
 

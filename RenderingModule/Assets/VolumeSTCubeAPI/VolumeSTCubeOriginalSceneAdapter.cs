@@ -26,9 +26,6 @@ namespace UnityVolumeRendering
             if (controller == null)
             {
                 AttachVolumesBeforeControllerAwake(controllerObject.transform, initialVolumes);
-                if (controllerObject.GetComponentInChildren<VolumeRenderedObject>(true) == null)
-                    return null;
-
                 controller = controllerObject.AddComponent<VolumeControllerObject>();
             }
             else if (initialVolumes != null)
@@ -486,6 +483,26 @@ namespace UnityVolumeRendering
                 1.0f);
             controller.SetLightIntensity(renderMode == VolumeSTCubeRenderMode.Volume ? 0.15f : 0.5f);
             controller.SetIsosurfaceValue(0.5f);
+            if (Application.platform == RuntimePlatform.Android &&
+                renderMode == VolumeSTCubeRenderMode.Volume)
+            {
+                // A freshly attached VolumeRenderedObject may carry the prefab's
+                // serialized lighting flag even when the controller is already
+                // unlit. Set every renderer explicitly; otherwise the controller's
+                // unchanged false value does not propagate and each frame allocates
+                // an RGBA gradient Texture3D on Quest.
+                controller.SetLightingEnabled(false);
+                if (controller.volumeContainerObjects != null)
+                {
+                    for (int i = 0; i < controller.volumeContainerObjects.Length; i++)
+                    {
+                        VolumeRenderedObject volume =
+                            controller.volumeContainerObjects[i];
+                        if (volume != null)
+                            volume.SetLightingEnabled(false);
+                    }
+                }
+            }
         }
 
         /// <summary>

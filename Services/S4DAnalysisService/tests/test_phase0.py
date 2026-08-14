@@ -7,15 +7,19 @@ import uuid
 from pathlib import Path
 
 import numpy as np
+from PIL import Image
 
-from Services.MatPlotAgent.local_run import preflight_code_warnings
+from Services.MatPlotAgent.local_run import (
+    preflight_code_warnings,
+    render_contract_fallback,
+)
 from Services.S4DAnalysisService.matplot_contract import (
     build_matplotagent_cell_packages,
     build_matplotagent_grid_package,
 )
 from Services.S4DAnalysisService.digest import build_deterministic_digest
 from Services.S4DAnalysisService.models import FacetGridRequest, VolumeManifest
-from Services.S4DAnalysisService.app import resolve_intent_text
+from Services.S4DAnalysisService.app import _compose_cell_atlas, resolve_intent_text
 from Services.S4DAnalysisService.models import IntentResolutionRequest
 from Services.S4DAnalysisService.raw_reader import (
     RawVolumeReader,
@@ -93,6 +97,16 @@ class PhaseZeroTests(unittest.TestCase):
                             "offset": 0.0,
                             "missingRawValues": [0],
                             "frames": frames,
+                        },
+                        "w": {
+                            "displayName": "W",
+                            "unit": "encoded_intensity",
+                            "valueSemantics": "encoded_intensity",
+                            "voxelType": "uint8",
+                            "scale": 2.0,
+                            "offset": 0.0,
+                            "missingRawValues": [0],
+                            "frames": frames,
                         }
                     },
                     "assumptions": [],
@@ -123,7 +137,7 @@ class PhaseZeroTests(unittest.TestCase):
         self.assertEqual("synthetic", manifest.datasetId)
         report = validate_manifest_files(self.manifest_path)
         self.assertTrue(report.valid, report.errors)
-        self.assertEqual(2, report.checkedFiles)
+        self.assertEqual(4, report.checkedFiles)
 
         with (self.root / "v_t1.raw").open("ab") as stream:
             stream.write(b"\0")
@@ -169,6 +183,44 @@ class PhaseZeroTests(unittest.TestCase):
         self.assertEqual(25, result.shared_minimum)
         self.assertEqual(45, result.shared_maximum)
 
+    def test_variable_faceting_uses_each_row_bucket_variable(self) -> None:
+        request = FacetGridRequest.model_validate(
+            {
+                "datasetId": "synthetic",
+                "variableId": "v",
+                "timeBuckets": [
+                    {"id": "t0", "label": "T0", "indices": [0]}
+                ],
+                "depthBuckets": [
+                    {
+                        "id": "variable_v",
+                        "label": "V",
+                        "indices": [1],
+                        "variableId": "v",
+                    },
+                    {
+                        "id": "variable_w",
+                        "label": "W",
+                        "indices": [1],
+                        "variableId": "w",
+                    },
+                ],
+                "dimensionRoles": [
+                    {"dimension": "time", "role": "faceted"},
+                    {"dimension": "depth", "role": "fixed"},
+                    {"dimension": "horizontal", "role": "mapped"},
+                    {"dimension": "variable", "role": "faceted"},
+                ],
+            }
+        )
+        result = RawVolumeReader(self.manifest_path).materialize_grid(request)
+        self.assertEqual(["v", "w"], [cell.variable_id for cell in result.cells])
+        np.testing.assert_allclose(
+            result.cells[1].values,
+            result.cells[0].values * 2.0,
+            equal_nan=True,
+        )
+
     def test_digest_compares_immutable_cell_statistics(self) -> None:
         result = RawVolumeReader(self.manifest_path).materialize_grid(self.request())
         metadata = SnapshotStore(self.root / "digest-snapshots").create(
@@ -184,6 +236,38 @@ class PhaseZeroTests(unittest.TestCase):
         self.assertEqual("both__all", digest["highestCell"])
         self.assertIn("highest mean", digest["summary"])
         self.assertEqual(4, len(digest["findings"]))
+        self.assertEqual(1, digest["validCellCount"])
+        self.assertEqual(0, digest["excludedCellCount"])
+
+    def test_digest_excludes_empty_zero_placeholders(self) -> None:
+        snapshot = {
+            "request": {"analyticTask": "find_anomalies"},
+            "cells": [
+                {
+                    "cellId": "empty",
+                    "minimum": 0.0,
+                    "mean": 0.0,
+                    "maximum": 0.0,
+                    "validFraction": 0.0,
+                    "validCount": 0,
+                    "hasData": False,
+                },
+                {
+                    "cellId": "supported",
+                    "minimum": 4.0,
+                    "mean": 5.0,
+                    "maximum": 7.0,
+                    "validFraction": 0.75,
+                    "validCount": 3,
+                    "hasData": True,
+                },
+            ],
+        }
+        digest = build_deterministic_digest(snapshot)
+        self.assertEqual("supported", digest["highestCell"])
+        self.assertEqual("supported", digest["lowestCell"])
+        self.assertEqual(1, digest["validCellCount"])
+        self.assertEqual(1, digest["excludedCellCount"])
 
     def test_preview_atlas_uses_materialized_grid(self) -> None:
         result = RawVolumeReader(self.manifest_path).materialize_grid(self.request())
@@ -191,6 +275,23 @@ class PhaseZeroTests(unittest.TestCase):
         self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertIn(b"IHDR", png)
         self.assertTrue(png.endswith(b"IEND\xaeB`\x82"))
+
+    def test_matplot_atlas_preserves_mixed_cell_aspect_ratios(self) -> None:
+        images = [
+            Image.new("RGB", (1200, 180), "red"),
+            Image.new("RGB", (180, 1200), "green"),
+            Image.new("RGB", (640, 420), "blue"),
+        ] * 3
+        atlas = _compose_cell_atlas(
+            images,
+            columns=3,
+            rows=3,
+            cell_size=(200, 140),
+            gutter=4,
+        )
+        self.assertEqual((616, 436), atlas.size)
+        self.assertEqual((0, 214, 230), atlas.getpixel((104, 4)))
+        self.assertEqual((0, 214, 230), atlas.getpixel((308, 4)))
 
     def test_ground_volume_preserves_depth_and_aggregates_time(self) -> None:
         reader = RawVolumeReader(self.manifest_path)
@@ -227,6 +328,8 @@ class PhaseZeroTests(unittest.TestCase):
         self.assertEqual("pending", metadata["status"])
         self.assertEqual("synthetic", metadata["datasetId"])
         self.assertEqual(1, len(metadata["cells"]))
+        self.assertTrue(metadata["cells"][0]["hasData"])
+        self.assertGreater(metadata["cells"][0]["validCount"], 0)
         store.set_status("snapshot-1", "completed")
         volume, cell = store.aggregate_volume("snapshot-1", "both__all")
         self.assertEqual((2, 2, 2), volume.shape)
@@ -235,6 +338,24 @@ class PhaseZeroTests(unittest.TestCase):
             (self.root / "snapshots" / "snapshot-1" / "ground" /
              "both__all.npy").is_file()
         )
+        # The Ground volume preserves depth, while its valid-value mean over
+        # depth must reproduce the immutable 2D interval-mean cell exactly.
+        expected_cell = result.cells[0].values
+        grounded_valid = np.isfinite(volume)
+        grounded_sum = np.where(grounded_valid, volume, 0.0).sum(axis=0)
+        grounded_count = grounded_valid.sum(axis=0)
+        grounded_cell = np.full(grounded_count.shape, np.nan, dtype=np.float64)
+        np.divide(
+            grounded_sum,
+            grounded_count,
+            out=grounded_cell,
+            where=grounded_count > 0,
+        )
+        np.testing.assert_allclose(grounded_cell, expected_cell, equal_nan=True)
+        finite = grounded_cell[np.isfinite(grounded_cell)]
+        self.assertAlmostEqual(cell["minimum"], float(finite.min()))
+        self.assertAlmostEqual(cell["mean"], float(finite.mean()))
+        self.assertAlmostEqual(cell["maximum"], float(finite.max()))
 
     def test_matplotagent_package_is_grid_level_and_fixed_scale(self) -> None:
         request = FacetGridRequest.model_validate(
@@ -314,6 +435,72 @@ class PhaseZeroTests(unittest.TestCase):
                 package.prompt_txt.read_text(encoding="utf-8"),
             )
 
+    def test_bar_chart_intent_changes_the_matplot_contract(self) -> None:
+        request = FacetGridRequest.model_validate(
+            {
+                **self.request().model_dump(),
+                "rawIntent": "Generate a bar chart for each Time x Depth cell.",
+            }
+        )
+        result = RawVolumeReader(self.manifest_path).materialize_grid(request)
+        packages = build_matplotagent_cell_packages(
+            self.root / "bar-cell-job", request, result
+        )
+        self.assertTrue(packages)
+        for package in packages.values():
+            contract = json.loads(package.contract_json.read_text(encoding="utf-8"))
+            prompt = package.prompt_txt.read_text(encoding="utf-8")
+            self.assertEqual("bar_chart", contract["chartType"])
+            self.assertIn("Draw a BAR CHART", prompt)
+            self.assertIn("exactly 12 equal-width", prompt)
+            self.assertNotIn("Use imshow", prompt)
+
+    def test_spoken_chart_types_receive_distinct_safe_contracts(self) -> None:
+        cases = {
+            "Show a histogram for every cell.": ("histogram", "HISTOGRAM"),
+            "生成散点图": ("scatter_plot", "SCATTER PLOT"),
+            "生成折线图": ("line_chart", "LINE CHART"),
+            "生成饼状图": ("pie_chart", "PIE CHART"),
+            "生成箱线图": ("box_plot", "BOX PLOT"),
+            "生成小提琴图": ("violin_plot", "VIOLIN PLOT"),
+            "生成热力图": ("horizontal_heatmap", "imshow"),
+        }
+        result = RawVolumeReader(self.manifest_path).materialize_grid(self.request())
+        for index, (spoken, expected) in enumerate(cases.items()):
+            chart_type, required_prompt = expected
+            request = FacetGridRequest.model_validate(
+                {**self.request().model_dump(), "rawIntent": spoken}
+            )
+            packages = build_matplotagent_cell_packages(
+                self.root / f"spoken-chart-{index}", request, result
+            )
+            package = next(iter(packages.values()))
+            contract = json.loads(package.contract_json.read_text(encoding="utf-8"))
+            prompt = package.prompt_txt.read_text(encoding="utf-8")
+            self.assertEqual(chart_type, contract["chartType"])
+            self.assertIn(required_prompt, prompt)
+
+    def test_supported_spoken_charts_have_a_non_llm_failure_fallback(self) -> None:
+        spoken_requests = (
+            "Generate a heatmap", "Generate a bar chart", "Generate a histogram",
+            "Generate a scatter plot", "Generate a line chart", "Generate a pie chart",
+            "Generate a box plot", "Generate a violin plot",
+        )
+        result = RawVolumeReader(self.manifest_path).materialize_grid(self.request())
+        for index, spoken in enumerate(spoken_requests):
+            request = FacetGridRequest.model_validate(
+                {**self.request().model_dump(), "rawIntent": spoken}
+            )
+            packages = build_matplotagent_cell_packages(
+                self.root / f"fallback-chart-{index}", request, result
+            )
+            package = next(iter(packages.values()))
+            output = f"fallback-{index}.png"
+            self.assertTrue(render_contract_fallback(package.data_csv.parent, output))
+            with Image.open(package.data_csv.parent / output) as image:
+                self.assertGreater(image.width, 100)
+                self.assertGreater(image.height, 100)
+
     def test_partial_grid_keeps_requested_shared_scale(self) -> None:
         request = FacetGridRequest.model_validate(
             {
@@ -367,6 +554,47 @@ for y_idx in pivoted.index:
                 "initial.png",
             )
         )
+        self.assertTrue(
+            preflight_code_warnings(
+                "fig, axes = plt.subplots(len(rows), len(columns), "
+                "squeeze=False)\n"
+                "if len(rows) == 1 and len(columns) == 1:\n"
+                "    axes = np.array([[axes]])\n",
+                "initial.png",
+            )
+        )
+        self.assertTrue(
+            preflight_code_warnings(
+                "fig.suptitle(contract['intent']['rawText'])\n"
+                "fig.savefig('initial.png', bbox_inches='tight')",
+                "initial.png",
+            )
+        )
+        self.assertTrue(
+            preflight_code_warnings(
+                "fig.colorbar(image, cax=colorbar_axis)",
+                "initial.png",
+            )
+        )
+        self.assertTrue(
+            preflight_code_warnings(
+                "with open('grid_contract.json', 'r') as stream:\n"
+                "    contract = json.load(stream)",
+                "initial.png",
+            )
+        )
+        self.assertTrue(
+            preflight_code_warnings(
+                "counts, _ = pd.cut(values, bins=edges).value_counts(sort=False)",
+                "initial.png",
+            )
+        )
+        self.assertTrue(
+            preflight_code_warnings(
+                "ax.bar(centers, counts, color=colormap)",
+                "initial.png",
+            )
+        )
         safe = """
 grid = pivoted.reindex(index=y_indices, columns=x_indices).to_numpy()
 fig.savefig('initial.png')
@@ -385,6 +613,25 @@ fig.savefig('initial.png')
         self.assertEqual("find_anomalies", anomaly.analyticTask)
         self.assertFalse(anomaly.usedFallback)
         self.assertIn("V", anomaly.focus)
+
+        mixed_anomaly = resolve_intent_text(
+            IntentResolutionRequest(
+                text=(
+                    "Show where the strongest late-period hotspots occur "
+                    "and compare them across depth."
+                )
+            )
+        )
+        self.assertEqual("find_anomalies", mixed_anomaly.analyticTask)
+        self.assertFalse(mixed_anomaly.usedFallback)
+
+        chinese_trend = resolve_intent_text(
+            IntentResolutionRequest(
+                text="比较前中后三段随时间的变化趋势，并说明表层和深层是否不同"
+            )
+        )
+        self.assertEqual("characterize_trend", chinese_trend.analyticTask)
+        self.assertFalse(chinese_trend.usedFallback)
 
         fallback = resolve_intent_text(
             IntentResolutionRequest(text="请帮我看看这些九宫格")

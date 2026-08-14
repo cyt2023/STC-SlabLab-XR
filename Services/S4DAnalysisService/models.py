@@ -131,6 +131,7 @@ class IndexBucket(BaseModel):
     id: str
     label: str
     indices: list[int] = Field(min_length=1)
+    variableId: str | None = None
 
 
 class DimensionRoleAssignment(BaseModel):
@@ -149,6 +150,7 @@ class FacetGridRequest(BaseModel):
     depthBuckets: Annotated[list[IndexBucket], Field(min_length=1, max_length=9)]
     dimensionRoles: list[DimensionRoleAssignment] = Field(default_factory=list)
     rawIntent: str = Field(default="", max_length=2000)
+    analysisQuestion: str = Field(default="", max_length=1000)
     analyticTask: Literal[
         "characterize_distribution",
         "find_anomalies",
@@ -161,7 +163,16 @@ class FacetGridRequest(BaseModel):
     hasSharedScaleOverride: bool = False
     sharedScaleMinimum: float = 0.0
     sharedScaleMaximum: float = 0.0
-    chartType: Literal["horizontal_heatmap"] = "horizontal_heatmap"
+    chartType: Literal[
+        "horizontal_heatmap",
+        "bar_chart",
+        "histogram",
+        "scatter_plot",
+        "line_chart",
+        "pie_chart",
+        "box_plot",
+        "violin_plot",
+    ] = "horizontal_heatmap"
     colorMap: str = "viridis"
     missingPolicy: Literal["exclude"] = "exclude"
     scalePolicy: Literal["shared_across_grid"] = "shared_across_grid"
@@ -171,6 +182,23 @@ class FacetGridRequest(BaseModel):
         names = [assignment.dimension for assignment in self.dimensionRoles]
         if len(names) != len(set(names)):
             raise ValueError("dimensionRoles contains duplicate dimensions")
+        if self.dimensionRoles:
+            roles = {
+                assignment.dimension: assignment.role
+                for assignment in self.dimensionRoles
+            }
+            if roles.get("horizontal") != "mapped":
+                raise ValueError("horizontal must be the mapped panel dimension")
+            if sum(role == "mapped" for role in roles.values()) != 1:
+                raise ValueError("exactly one dimension must be mapped")
+            if sum(role == "faceted" for role in roles.values()) > 2:
+                raise ValueError("at most two dimensions may be faceted")
+            if roles.get("variable") == "faceted" and any(
+                not bucket.variableId for bucket in self.depthBuckets
+            ):
+                raise ValueError(
+                    "variable faceting requires a variableId on every row bucket"
+                )
         if (
             self.hasSharedScaleOverride
             and self.sharedScaleMaximum <= self.sharedScaleMinimum

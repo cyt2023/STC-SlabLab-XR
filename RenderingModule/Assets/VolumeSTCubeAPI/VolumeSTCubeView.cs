@@ -240,10 +240,25 @@ namespace UnityVolumeRendering
                 VolumeSTCubeRawTimeSeries series = controller != null
                     ? controller.GetComponent<VolumeSTCubeRawTimeSeries>()
                     : null;
+                if (series != null && series.CurrentVolumeObject != null &&
+                    !volumeObjects.Contains(series.CurrentVolumeObject))
+                    volumeObjects.Add(series.CurrentVolumeObject);
                 for (int i = 0; i < volumeObjects.Count; i++)
                 {
                     if (volumeObjects[i] == null)
                         continue;
+
+                    VolumeRenderedObject rendered =
+                        volumeObjects[i].GetComponent<VolumeRenderedObject>();
+                    VolumeDataset dataset = rendered != null ? rendered.dataset : null;
+                    if (dataset != null)
+                    {
+                        dataset.ReleaseRuntimeTextures();
+                        if (Application.isPlaying)
+                            Object.Destroy(dataset);
+                        else
+                            Object.DestroyImmediate(dataset);
+                    }
 
                     if (Application.isPlaying)
                     {

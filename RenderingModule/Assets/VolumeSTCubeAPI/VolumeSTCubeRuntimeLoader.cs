@@ -129,6 +129,11 @@ namespace UnityVolumeRendering
                 return null;
             }
 
+            // Quest uses the unlit DVR presentation. Disable lighting before any
+            // runtime frame is created so VolumeRenderedObject never allocates the
+            // much larger RGBA gradient volume for this workflow.
+            controller.SetLightingEnabled(false);
+
             VolumeSTCubeRawTimeSeries series = controller.GetComponent<VolumeSTCubeRawTimeSeries>();
             if (series == null)
                 series = controller.gameObject.AddComponent<VolumeSTCubeRawTimeSeries>();
@@ -144,7 +149,9 @@ namespace UnityVolumeRendering
                 VolumeSTCubeOriginalSceneAdapter.ApplyOpacityPreset(controller, config.opacity);
                 series.AdoptLoadedVolume(0, firstVolume.gameObject);
             }
-            else if (!series.LoadIndex(0, true))
+            else if (!series.LoadIndex(
+                Mathf.Clamp(config.initialTimeIndex, 0,
+                    Mathf.Max(0, data.rawFilePaths.Count - 1)), false))
             {
                 Debug.LogError("VolumeSTCubeRuntimeLoader.LoadXYZTimeSeries failed to load the first time step.");
                 return null;
@@ -155,7 +162,9 @@ namespace UnityVolumeRendering
                 viewId = config.viewId,
                 datasetName = !string.IsNullOrEmpty(config.datasetName) ? config.datasetName : data.datasetName,
                 rootObject = controller.gameObject,
-                volumeObjects = new List<GameObject> { series.CurrentVolumeObject },
+                volumeObjects = series.CurrentVolumeObject != null
+                    ? new List<GameObject> { series.CurrentVolumeObject }
+                    : new List<GameObject>(),
                 config = config,
                 data = data,
                 isVisible = true,

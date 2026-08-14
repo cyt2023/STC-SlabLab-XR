@@ -65,6 +65,7 @@ class SnapshotStore:
             "cells": [
                 {
                     "cellId": cell.cell_id,
+                    "variableId": cell.variable_id or request.variableId,
                     "validFraction": cell.valid_fraction,
                     "framesUsed": list(cell.frames_used),
                     "depthIndices": list(cell.depth_indices),
@@ -78,14 +79,25 @@ class SnapshotStore:
         return metadata
 
     @staticmethod
-    def _cell_statistics(values: np.ndarray) -> dict[str, float]:
+    def _cell_statistics(values: np.ndarray) -> dict[str, float | int | bool]:
         finite = values[np.isfinite(values)]
         if finite.size == 0:
-            return {"minimum": 0.0, "mean": 0.0, "maximum": 0.0}
+            # Keep numeric fields for older Unity clients, but explicitly mark
+            # the cell as empty.  Treating an empty footprint as a real zero
+            # made it eligible for "LOWEST" and produced unsupported findings.
+            return {
+                "minimum": 0.0,
+                "mean": 0.0,
+                "maximum": 0.0,
+                "validCount": 0,
+                "hasData": False,
+            }
         return {
             "minimum": float(finite.min()),
             "mean": float(finite.mean()),
             "maximum": float(finite.max()),
+            "validCount": int(finite.size),
+            "hasData": True,
         }
 
     def get(self, snapshot_id: str) -> dict[str, Any]:
@@ -151,28 +163,34 @@ class SnapshotStore:
         manifest: VolumeManifest,
         request: FacetGridRequest,
     ) -> list[dict[str, Any]]:
-        variable = manifest.variables[request.variableId]
         used = {
             index
             for bucket in request.timeBuckets
             for index in bucket.indices
         }
         result = []
-        for frame in variable.frames:
-            if frame.timeIndex not in used:
-                continue
-            path = (manifest_path.parent / frame.path).resolve()
-            stat = path.stat()
-            result.append(
-                {
-                    "frameId": frame.frameId,
-                    "timeIndex": frame.timeIndex,
-                    "path": str(path),
-                    "size": stat.st_size,
-                    "modifiedNs": stat.st_mtime_ns,
-                    "declaredSha256": frame.sha256,
-                }
-            )
+        variable_ids = {
+            bucket.variableId or request.variableId
+            for bucket in request.depthBuckets
+        }
+        for variable_id in sorted(variable_ids):
+            variable = manifest.variables[variable_id]
+            for frame in variable.frames:
+                if frame.timeIndex not in used:
+                    continue
+                path = (manifest_path.parent / frame.path).resolve()
+                stat = path.stat()
+                result.append(
+                    {
+                        "variableId": variable_id,
+                        "frameId": frame.frameId,
+                        "timeIndex": frame.timeIndex,
+                        "path": str(path),
+                        "size": stat.st_size,
+                        "modifiedNs": stat.st_mtime_ns,
+                        "declaredSha256": frame.sha256,
+                    }
+                )
         return result
 
     @staticmethod

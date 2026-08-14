@@ -284,7 +284,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 7310885820088942735, guid: 2621c40ea5f6fd743959e1c601f6b8a0, type: 3}
       propertyPath: m_AnchoredPosition.x
-      value: 2056.8372
+      value: 5566.8364
       objectReference: {fileID: 0}
     - target: {fileID: 7310885820088942735, guid: 2621c40ea5f6fd743959e1c601f6b8a0, type: 3}
       propertyPath: m_AnchoredPosition.y
@@ -3976,7 +3976,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 7310885820088942735, guid: 2621c40ea5f6fd743959e1c601f6b8a0, type: 3}
       propertyPath: m_AnchoredPosition.x
-      value: 2746.9644
+      value: 6256.964
       objectReference: {fileID: 0}
     - target: {fileID: 7310885820088942735, guid: 2621c40ea5f6fd743959e1c601f6b8a0, type: 3}
       propertyPath: m_AnchoredPosition.y
@@ -4626,7 +4626,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 3197985671772109501, guid: 31801bb938a173249a0c61e68df4034f, type: 3}
       propertyPath: m_AnchoredPosition.x
-      value: 1366.0372
+      value: 4876.0366
       objectReference: {fileID: 0}
     - target: {fileID: 3197985671772109501, guid: 31801bb938a173249a0c61e68df4034f, type: 3}
       propertyPath: m_AnchoredPosition.y
@@ -4973,7 +4973,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 8923836231357076522, guid: 7b37032d5c0866740811af30e38fcf99, type: 3}
       propertyPath: m_AnchoredPosition.x
-      value: 2442.2373
+      value: 5952.2363
       objectReference: {fileID: 0}
     - target: {fileID: 8923836231357076522, guid: 7b37032d5c0866740811af30e38fcf99, type: 3}
       propertyPath: m_AnchoredPosition.y
@@ -5412,7 +5412,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 7310885820088942735, guid: 2621c40ea5f6fd743959e1c601f6b8a0, type: 3}
       propertyPath: m_AnchoredPosition.x
-      value: 1677.7372
+      value: 5187.7363
       objectReference: {fileID: 0}
     - target: {fileID: 7310885820088942735, guid: 2621c40ea5f6fd743959e1c601f6b8a0, type: 3}
       propertyPath: m_AnchoredPosition.y

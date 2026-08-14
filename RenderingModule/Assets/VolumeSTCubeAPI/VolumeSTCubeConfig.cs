@@ -57,6 +57,7 @@ namespace UnityVolumeRendering
         public string transferFunctionName;
         public float timeMin = 0.0f;
         public float timeMax = 1.0f;
+        public int initialTimeIndex = 0;
         public float variableMin = 0.0f;
         public float variableMax = 1.0f;
         public int pointGridDimX = 64;
@@ -86,6 +87,7 @@ namespace UnityVolumeRendering
                 opacity = 1.0f,
                 timeMin = 0.0f,
                 timeMax = 1.0f,
+                initialTimeIndex = 0,
                 pointGridDimX = 64,
                 pointGridDimY = 64,
                 pointGridDimT = 32,

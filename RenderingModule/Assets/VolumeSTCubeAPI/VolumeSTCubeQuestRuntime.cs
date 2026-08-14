@@ -5,6 +5,7 @@ using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.XR;
 using UnityEngine.SceneManagement;
+using OculusTouchController = UnityEngine.XR.OpenXR.Features.Interactions.OculusTouchControllerProfile.OculusTouchController;
 
 namespace UnityVolumeRendering
 {
@@ -49,20 +50,48 @@ namespace UnityVolumeRendering
         public Action Clicked;
         private Graphic graphic;
         private Color normalColor;
+        private Outline outline;
+        private Color normalOutlineColor;
+        private Vector2 normalOutlineDistance;
 
         private void Awake()
         {
             graphic = GetComponent<Graphic>();
             if (graphic != null)
                 normalColor = graphic.color;
+            outline = GetComponent<Outline>();
+            if (outline != null)
+            {
+                normalOutlineColor = outline.effectColor;
+                normalOutlineDistance = outline.effectDistance;
+            }
         }
 
         public void SetHovered(bool hovered)
         {
             if (graphic == null)
                 return;
+            // Physics-backed world-space buttons are not driven by Unity's
+            // EventSystem.  Mutating their fill here while Button also owns the
+            // target Graphic made the palette alternate cyan/purple on Quest.
+            // Keep the fill stable and use one outline-only hover indication.
+            if (GetComponent<Button>() != null)
+            {
+                graphic.color = normalColor;
+                if (outline != null)
+                {
+                    outline.effectColor = hovered
+                        ? new Color(0.22f, 0.92f, 1.0f, 1.0f)
+                        : normalOutlineColor;
+                    outline.effectDistance = hovered
+                        ? new Vector2(3.0f, -3.0f)
+                        : normalOutlineDistance;
+                }
+                return;
+            }
             graphic.color = hovered
-                ? Color.Lerp(normalColor, new Color(0.18f, 0.82f, 1.0f, normalColor.a), 0.58f)
+                ? Color.Lerp(normalColor,
+                    new Color(0.18f, 0.82f, 1.0f, normalColor.a), 0.28f)
                 : normalColor;
         }
 
@@ -83,6 +112,8 @@ namespace UnityVolumeRendering
     {
         public Action TogglePanelRequested;
         public float maxDistance = 12.0f;
+        public Vector3 fallbackRayOrigin = new Vector3(0.0f, 0.012f, 0.065f);
+        public Vector3 fallbackRayEuler = new Vector3(-35.0f, 0.0f, 0.0f);
         public Ray PointerRay { get; private set; }
         public bool TriggerHeld { get; private set; }
         public bool TriggerPressed { get; private set; }
@@ -93,10 +124,14 @@ namespace UnityVolumeRendering
 
         private InputDevice device;
         private LineRenderer laser;
+        private GameObject laserTip;
+        private Renderer laserTipRenderer;
         private VolumeSTCubeQuestClickTarget hovered;
         private bool previousTrigger;
         private bool previousGrip;
         private bool previousSecondary;
+        private OculusTouchController openXrAimDevice;
+        private bool aimSourceLogged;
 
         private void Awake()
         {
@@ -109,7 +144,23 @@ namespace UnityVolumeRendering
             laser.endColor = new Color(0.1f, 0.58f, 1.0f, 0.12f);
             Material material = new Material(Shader.Find("Sprites/Default"));
             material.color = Color.white;
+            material.SetInt("_ZTest", (int)UnityEngine.Rendering.CompareFunction.Always);
+            material.SetInt("unity_GUIZTestMode",
+                (int)UnityEngine.Rendering.CompareFunction.Always);
+            material.SetInt("_ZWrite", 0);
+            material.renderQueue = 5000;
             laser.material = material;
+            laser.sortingOrder = short.MaxValue;
+
+            laserTip = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            laserTip.name = "Quest ray hit cursor";
+            Destroy(laserTip.GetComponent<Collider>());
+            laserTip.transform.localScale = Vector3.one * 0.018f;
+            laserTipRenderer = laserTip.GetComponent<Renderer>();
+            laserTipRenderer.material = new Material(material);
+            laserTipRenderer.material.color = laser.startColor;
+            laserTipRenderer.sortingOrder = short.MaxValue;
+            laserTip.SetActive(false);
         }
 
         private void Update()
@@ -124,7 +175,19 @@ namespace UnityVolumeRendering
             if (!device.isValid)
                 device = InputDevices.GetDeviceAtXRNode(XRNode.RightHand);
 
-            Ray ray = new Ray(transform.position, transform.forward);
+            Ray ray;
+            if (!TryGetOpenXrAimRay(out ray))
+            {
+                Quaternion fallbackRotation = transform.rotation *
+                    Quaternion.Euler(fallbackRayEuler);
+                ray = new Ray(transform.TransformPoint(fallbackRayOrigin),
+                    fallbackRotation * Vector3.forward);
+                if (!aimSourceLogged && device.isValid)
+                {
+                    Debug.Log("VolumeSTCube Quest ray: calibrated Touch grip fallback.");
+                    aimSourceLogged = true;
+                }
+            }
             UpdatePointer(ray, ReadButton(CommonUsages.triggerButton, CommonUsages.trigger));
             UpdateGrip(ReadButton(CommonUsages.gripButton, CommonUsages.grip));
 
@@ -133,6 +196,47 @@ namespace UnityVolumeRendering
             if (secondary && !previousSecondary)
                 TogglePanelRequested?.Invoke();
             previousSecondary = secondary;
+        }
+
+        private bool TryGetOpenXrAimRay(out Ray ray)
+        {
+            ray = default(Ray);
+            if (openXrAimDevice == null || !openXrAimDevice.added)
+            {
+                openXrAimDevice = UnityEngine.InputSystem.InputSystem
+                    .GetDevice<OculusTouchController>(
+                        UnityEngine.InputSystem.CommonUsages.RightHand);
+            }
+            if (openXrAimDevice == null || openXrAimDevice.pointerPosition == null ||
+                openXrAimDevice.pointerRotation == null)
+                return false;
+
+            Vector3 trackingPosition = openXrAimDevice.pointerPosition.ReadValue();
+            Quaternion trackingRotation = openXrAimDevice.pointerRotation.ReadValue();
+            if (trackingRotation.x * trackingRotation.x +
+                trackingRotation.y * trackingRotation.y +
+                trackingRotation.z * trackingRotation.z +
+                trackingRotation.w * trackingRotation.w < 0.5f)
+                return false;
+
+            Transform trackingOrigin = transform.parent;
+            Vector3 worldPosition = trackingOrigin != null
+                ? trackingOrigin.TransformPoint(trackingPosition)
+                : trackingPosition;
+            Quaternion worldRotation = trackingOrigin != null
+                ? trackingOrigin.rotation * trackingRotation
+                : trackingRotation;
+            Vector3 direction = worldRotation * Vector3.forward;
+            // Start at the physical front of the Touch controller, not inside
+            // the user's hand or at the grip pivot.
+            worldPosition += direction * 0.025f;
+            ray = new Ray(worldPosition, direction);
+            if (!aimSourceLogged)
+            {
+                Debug.Log("VolumeSTCube Quest ray: OpenXR Touch pointer pose.");
+                aimSourceLogged = true;
+            }
+            return true;
         }
 
 #if UNITY_EDITOR
@@ -167,11 +271,28 @@ namespace UnityVolumeRendering
             PointerRay = ray;
             float distance = maxDistance;
             VolumeSTCubeQuestClickTarget target = null;
-            if (UnityEngine.Physics.Raycast(ray, out UnityEngine.RaycastHit hit, maxDistance, 1 << 5, QueryTriggerInteraction.Collide))
+            bool hasSurface = false;
+            float nearestSurface = maxDistance;
+            float nearestTarget = maxDistance;
+            UnityEngine.RaycastHit[] hits = UnityEngine.Physics.RaycastAll(
+                ray, maxDistance, 1 << 5, QueryTriggerInteraction.Collide);
+            for (int index = 0; index < hits.Length; index++)
             {
-                distance = hit.distance;
-                target = hit.collider.GetComponent<VolumeSTCubeQuestClickTarget>();
+                UnityEngine.RaycastHit hit = hits[index];
+                if (hit.distance < nearestSurface)
+                {
+                    nearestSurface = hit.distance;
+                    hasSurface = true;
+                }
+                VolumeSTCubeQuestClickTarget candidate =
+                    hit.collider.GetComponentInParent<VolumeSTCubeQuestClickTarget>();
+                if (candidate != null && hit.distance < nearestTarget)
+                {
+                    nearestTarget = hit.distance;
+                    target = candidate;
+                }
             }
+            distance = target != null ? nearestTarget : nearestSurface;
 
             if (target != hovered)
             {
@@ -187,6 +308,17 @@ namespace UnityVolumeRendering
             laser.startColor = hovered != null
                 ? new Color(1.0f, 0.7f, 0.16f, 1.0f)
                 : new Color(0.1f, 0.86f, 1.0f, 0.95f);
+            if (laserTip != null)
+            {
+                laserTip.SetActive(hasSurface || target != null);
+                laserTip.transform.position = ray.origin + ray.direction * distance;
+                laserTip.transform.localScale = Vector3.one *
+                    (target != null ? 0.028f : 0.018f);
+                if (laserTipRenderer != null)
+                    laserTipRenderer.material.color = target != null
+                        ? new Color(1.0f, 0.70f, 0.16f, 1.0f)
+                        : new Color(0.1f, 0.86f, 1.0f, 1.0f);
+            }
 
             TriggerPressed = trigger && !previousTrigger;
             TriggerReleased = !trigger && previousTrigger;
@@ -259,16 +391,14 @@ namespace UnityVolumeRendering
                 VolumeControllerObject controller = FindObjectOfType<VolumeControllerObject>();
                 VolumeSTCubeQuestSpatialWorkbench spatialWorkbench =
                     FindObjectOfType<VolumeSTCubeQuestSpatialWorkbench>();
-                if (controller != null)
-                {
-                    controller.transform.Rotate(Vector3.up, -turn.x * turnSpeed * Time.deltaTime, Space.World);
-                    if (spatialWorkbench == null || !spatialWorkbench.IsBoundaryEditing)
-                    {
-                        float scale = Mathf.Clamp(controller.transform.localScale.x +
-                            turn.y * Time.deltaTime * 0.35f, 0.22f, 0.9f);
-                        controller.transform.localScale = Vector3.one * scale;
-                    }
-                }
+                // Quest sticks never scale the data. Horizontal turn rotates the
+                // complete Field assembly (volume + XYZ axes + authored planes).
+                if (spatialWorkbench != null)
+                    spatialWorkbench.RotateField(
+                        -turn.x * turnSpeed * Time.deltaTime);
+                else if (controller != null)
+                    controller.transform.Rotate(Vector3.up,
+                        -turn.x * turnSpeed * Time.deltaTime, Space.World);
             }
 
             bool reset = false;
@@ -278,7 +408,13 @@ namespace UnityVolumeRendering
                 transform.SetPositionAndRotation(initialPosition, initialRotation);
                 VolumeSTCubeQuestSpatialWorkbench spatialWorkbench = FindObjectOfType<VolumeSTCubeQuestSpatialWorkbench>();
                 if (spatialWorkbench != null)
+                {
                     spatialWorkbench.ResetVolumeLayout();
+                    // Left-controller X is also the emergency comfort recenter.
+                    // This fixes a workspace anchored while the headset was being
+                    // put on or while the user happened to be looking down.
+                    spatialWorkbench.RecenterQuestWorkspace();
+                }
                 else
                 {
                     VolumeControllerObject controller = FindObjectOfType<VolumeControllerObject>();
@@ -394,6 +530,18 @@ namespace UnityVolumeRendering
             if (UnityEngine.Object.FindObjectOfType<VolumeSTCubeQuestSpatialWorkbench>() != null)
                 return;
 
+#if UNITY_ANDROID && !UNITY_EDITOR
+            // Keep the eye swapchain at native resolution. 1.20 supersampling
+            // combined with 4x MSAA allocates well over a GB of tiled colour and
+            // depth buffers on Quest 3 before any volume is loaded. 2x MSAA keeps
+            // world-space panel edges stable without crowding out volume data.
+            UnityEngine.XR.XRSettings.eyeTextureResolutionScale = 1.0f;
+            QualitySettings.antiAliasing = 2;
+            AnisotropicFiltering previousFiltering = QualitySettings.anisotropicFiltering;
+            if (previousFiltering == AnisotropicFiltering.Disable)
+                QualitySettings.anisotropicFiltering = AnisotropicFiltering.Enable;
+#endif
+
             foreach (Canvas existingCanvas in UnityEngine.Object.FindObjectsOfType<Canvas>())
                 existingCanvas.gameObject.SetActive(false);
 
@@ -412,6 +560,13 @@ namespace UnityVolumeRendering
             camera.orthographic = false;
             camera.nearClipPlane = 0.035f;
             camera.farClipPlane = 250.0f;
+            // The scene camera may have been authored as a desktop sub-viewport.
+            // OpenXR must always receive a full, unscaled eye render target.
+            camera.rect = new Rect(0.0f, 0.0f, 1.0f, 1.0f);
+            camera.targetTexture = null;
+            camera.targetDisplay = 0;
+            camera.cullingMask = ~0;
+            camera.usePhysicalProperties = false;
 #if UNITY_EDITOR
             // Keep the normal Game view usable while Quest Link/OpenXR is connected.
             // The Android player still renders to both headset eyes below.
@@ -469,7 +624,11 @@ namespace UnityVolumeRendering
             VolumeSTCubeQuestSpatialWorkbench workbench = rig.AddComponent<VolumeSTCubeQuestSpatialWorkbench>();
             workbench.Initialize(camera, ray, leftControllerTransform);
             ray.TogglePanelRequested = workbench.TogglePanel;
-            locomotion.ToggleSlabFrameRequested = workbench.ToggleSlabFrame;
+            // Do not bind the left secondary controller button to a workflow
+            // panel. It is easy to press while gripping and previously opened
+            // the Slab/MatPlot preview with no causal connection to the task.
+            // Slab Frame remains available from the main menu and stage controls.
+            locomotion.ToggleSlabFrameRequested = null;
 
 #if !UNITY_EDITOR
             rig.AddComponent<VolumeSTCubeQuestTrackingOrigin>();

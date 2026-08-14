@@ -21,6 +21,7 @@ class CellNumericResult:
     valid_fraction: float
     frames_used: tuple[int, ...]
     depth_indices: tuple[int, ...]
+    variable_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -132,15 +133,10 @@ class RawVolumeReader:
                 f"request datasetId {request.datasetId!r} does not match "
                 f"{self.manifest.datasetId!r}"
             )
-        try:
-            variable = self.manifest.variables[request.variableId]
-        except KeyError as exc:
-            raise ValueError(f"unknown variableId: {request.variableId}") from exc
-
         excluded = set(self.manifest.coordinates.depth.excludedIndices)
-        available_times = {frame.timeIndex for frame in variable.frames}
         max_depth = self.manifest.dimensions.z - 1
         cells: list[CellNumericResult] = []
+        units: set[str] = set()
         requested = set(request.requestedCellIds)
         known_cell_ids = {
             f"{time_bucket.id}__{depth_bucket.id}"
@@ -154,6 +150,13 @@ class RawVolumeReader:
             )
 
         for depth_bucket in request.depthBuckets:
+            variable_id = depth_bucket.variableId or request.variableId
+            try:
+                variable = self.manifest.variables[variable_id]
+            except KeyError as exc:
+                raise ValueError(f"unknown variableId: {variable_id}") from exc
+            units.add(variable.unit)
+            available_times = {frame.timeIndex for frame in variable.frames}
             depth_indices = tuple(dict.fromkeys(depth_bucket.indices))
             invalid_depths = [
                 index
@@ -207,6 +210,7 @@ class RawVolumeReader:
                         valid_fraction=valid_fraction,
                         frames_used=time_indices,
                         depth_indices=depth_indices,
+                        variable_id=variable_id,
                     )
                 )
 
@@ -227,7 +231,7 @@ class RawVolumeReader:
                 if request.hasSharedScaleOverride
                 else float(finite.max())
             ),
-            unit=variable.unit,
+            unit=next(iter(units)) if len(units) == 1 else "mixed units",
         )
 
     def materialize_aggregate_volume(
@@ -246,11 +250,6 @@ class RawVolumeReader:
                 f"request datasetId {request.datasetId!r} does not match "
                 f"{self.manifest.datasetId!r}"
             )
-        try:
-            variable = self.manifest.variables[request.variableId]
-        except KeyError as exc:
-            raise ValueError(f"unknown variableId: {request.variableId}") from exc
-
         selected_time = None
         selected_depth = None
         for time_bucket in request.timeBuckets:
@@ -263,6 +262,12 @@ class RawVolumeReader:
                 break
         if selected_time is None or selected_depth is None:
             raise ValueError(f"unknown cellId for snapshot request: {cell_id}")
+
+        variable_id = selected_depth.variableId or request.variableId
+        try:
+            variable = self.manifest.variables[variable_id]
+        except KeyError as exc:
+            raise ValueError(f"unknown variableId: {variable_id}") from exc
 
         time_indices = tuple(dict.fromkeys(selected_time.indices))
         depth_indices = tuple(dict.fromkeys(selected_depth.indices))

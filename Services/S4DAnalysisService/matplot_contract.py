@@ -18,6 +18,25 @@ class MatPlotAgentGridPackage:
     prompt_txt: Path
 
 
+def _requested_chart_type(request: FacetGridRequest) -> str:
+    """Resolve a spoken chart form to a bounded, testable rendering contract."""
+    text = (request.rawIntent or "").casefold()
+    aliases = (
+        ("pie_chart", ("\u997c\u56fe", "\u997c\u72b6", "pie chart", "donut chart", "doughnut chart", "pie")),
+        ("violin_plot", ("\u5c0f\u63d0\u7434", "violin plot", "violin chart", "violin")),
+        ("box_plot", ("\u7bb1\u7ebf", "\u76d2\u987b", "box plot", "boxplot", "box-and-whisker")),
+        ("scatter_plot", ("\u6563\u70b9", "scatter plot", "scatter chart", "scatter")),
+        ("line_chart", ("\u6298\u7ebf", "\u66f2\u7ebf", "line chart", "line plot")),
+        ("histogram", ("\u76f4\u65b9", "histogram")),
+        ("bar_chart", ("\u67f1\u72b6", "\u67f1\u5f62", "bar chart", "bar graph")),
+        ("horizontal_heatmap", ("\u70ed\u529b", "\u70ed\u56fe", "heatmap", "heat map")),
+    )
+    for chart_type, tokens in aliases:
+        if any(token in text for token in tokens):
+            return chart_type
+    return request.chartType
+
+
 def build_matplotagent_cell_packages(
     output_directory: str | Path,
     request: FacetGridRequest,
@@ -39,6 +58,7 @@ def build_matplotagent_cell_packages(
             cell = cells[cell_id]
             cell_request = request.model_copy(
                 update={
+                    "variableId": depth_bucket.variableId or request.variableId,
                     "timeBuckets": [time_bucket],
                     "depthBuckets": [depth_bucket],
                 }
@@ -87,11 +107,12 @@ def build_matplotagent_grid_package(
 
     figure_width = 6 if cell_panel else 18
     figure_height = 4 if cell_panel else 9
+    chart_type = _requested_chart_type(request)
     contract = {
         "contractVersion": "1.0",
         "datasetId": request.datasetId,
         "variableId": request.variableId,
-        "chartType": request.chartType,
+        "chartType": chart_type,
         "intent": {
             "rawText": request.rawIntent,
             "analyticTask": request.analyticTask,
@@ -134,6 +155,7 @@ def build_matplotagent_grid_package(
         "cellStatistics": [
             {
                 "cellId": cell.cell_id,
+                "variableId": cell.variable_id or request.variableId,
                 "validFraction": cell.valid_fraction,
                 "framesUsed": list(cell.frames_used),
                 "depthIndices": list(cell.depth_indices),
@@ -146,7 +168,15 @@ def build_matplotagent_grid_package(
         encoding="utf-8",
     )
 
+    distribution_chart = chart_type in {
+        "bar_chart", "histogram", "line_chart", "pie_chart",
+        "box_plot", "violin_plot",
+    }
     colorbar_requirement = (
+        "- Do not draw a colorbar. Use the declared shared value range and a "
+        "consistent style for every cell."
+        if distribution_chart
+        else
         "- Do not draw a per-cell colorbar. The Unity Grid owns one shared "
         "colorbar for all streamed cells."
         if cell_panel
@@ -155,6 +185,97 @@ def build_matplotagent_grid_package(
             f"  {result.unit}. Do not create independent per-cell colorbars."
         )
     )
+    if chart_type in {"bar_chart", "histogram"}:
+        chart_name = "BAR CHART" if chart_type == "bar_chart" else "HISTOGRAM"
+        chart_requirement = f"""- Draw a {chart_name}, not a heatmap or scatter plot.
+- The requested chart type is {chart_name}; do not substitute another chart form.
+- For each cell, exclude missing values and count `value` in exactly 12 equal-width
+  bins spanning the shared range [{result.shared_minimum}, {result.shared_maximum}].
+- Read JSON only with `open('grid_contract.json', encoding='utf-8')`.
+- Use this reliable NumPy pattern, not `pd.cut`:
+  `edges = np.linspace(shared_min, shared_max, 13)`
+  `counts, _ = np.histogram(values, bins=edges)`
+  `centers = (edges[:-1] + edges[1:]) / 2`
+  `bar_colors = plt.get_cmap(contract['encoding']['colorMap'])(np.linspace(0.2, 0.85, 12))`
+  `ax.bar(centers, counts, width=np.diff(edges) * 0.88, color=bar_colors)`
+  A colormap name such as `viridis` is not itself a valid Matplotlib color.
+- Set the x-axis to the exact shared range, label it `{result.unit}`, label the
+  y-axis `Count`, and keep labels readable.
+- Histogram bin counts are the requested aggregation; do not otherwise normalize,
+  smooth, clip, interpolate, or alter values."""
+        spatial_requirement = """- The CSV columns are cell_id, x_index, y_index, and value.
+  For this distribution chart, x_index and y_index identify provenance but are not
+  chart axes. Read every valid `value` row belonging to the requested cell."""
+    elif chart_type == "scatter_plot":
+        chart_requirement = f"""- Draw a SCATTER PLOT, not a heatmap or line chart.
+- Plot x_index on x and y_index on y; encode `value` with point color using
+  contract['encoding']['colorMap'], vmin={result.shared_minimum}, and
+  vmax={result.shared_maximum}. Use small rasterized marks with no outlines.
+- Keep the spatial aspect equal, label both index axes, and exclude missing values.
+- Do not aggregate x/y positions or replace missing values with zero."""
+        spatial_requirement = """- The CSV columns are cell_id, x_index, y_index, and value.
+  Pass the complete valid columns to `ax.scatter`; do not use Python row loops."""
+    elif chart_type == "line_chart":
+        chart_requirement = f"""- Draw a LINE CHART spatial profile, not a heatmap.
+- Exclude missing values, group by x_index, and compute the arithmetic mean of
+  `value` across y_index for each x_index. Sort by x_index before plotting.
+- Plot x_index on x and mean {result.unit} on y. Use the exact shared value range
+  [{result.shared_minimum}, {result.shared_maximum}] on the y-axis.
+- Draw one readable line with restrained markers; do not smooth or interpolate."""
+        spatial_requirement = """- The CSV columns are cell_id, x_index, y_index, and value.
+  Use vectorized pandas groupby; do not loop over individual pixels."""
+    elif chart_type == "pie_chart":
+        chart_requirement = f"""- Draw a PIE CHART of the value distribution, not a heatmap.
+- Exclude missing values and use exactly 6 equal-width bins across the shared range
+  [{result.shared_minimum}, {result.shared_maximum}]. Compute counts with
+  `counts, edges = np.histogram(values, bins=np.linspace(shared_min, shared_max, 7))`.
+- Remove zero-count wedges only after computing all six bins. Label remaining wedges
+  with concise numeric ranges in a right-side legend and use colors sampled from
+  contract['encoding']['colorMap']. Do not place range labels around the pie.
+- Show a percentage inside a wedge only when it is at least 3 percent. Use an
+  `autopct` callable that returns an empty string below that threshold. Reserve the
+  right side with `fig.subplots_adjust(right=0.72)`, keep the legend font compact,
+  and keep the pie circular.
+- Never pass raw scientific values directly as pie wedge sizes."""
+        spatial_requirement = """- The CSV columns are cell_id, x_index, y_index, and value.
+  x_index and y_index are provenance only for this distribution chart."""
+    elif chart_type == "box_plot":
+        chart_requirement = f"""- Draw one vertical BOX PLOT of all valid `value` samples.
+- Use `ax.boxplot(values, orientation='vertical', showfliers=True)` and apply the exact shared
+  y-axis range [{result.shared_minimum}, {result.shared_maximum}].
+- Label the y-axis `{result.unit}` and the x tick `Distribution`. Do not normalize,
+  aggregate, smooth, or fabricate comparison groups."""
+        spatial_requirement = """- The CSV columns are cell_id, x_index, y_index, and value.
+  x_index and y_index are provenance only for this distribution chart."""
+    elif chart_type == "violin_plot":
+        chart_requirement = f"""- Draw one vertical VIOLIN PLOT of all valid `value` samples.
+- Use `ax.violinplot(values, showmeans=True, showmedians=True, showextrema=True)`
+  and apply the exact shared y-axis range [{result.shared_minimum}, {result.shared_maximum}].
+- Label the y-axis `{result.unit}` and the x tick `Distribution`. Do not create
+  artificial groups or change the values."""
+        spatial_requirement = """- The CSV columns are cell_id, x_index, y_index, and value.
+  x_index and y_index are provenance only for this distribution chart."""
+    else:
+        chart_requirement = """- Draw the requested horizontal spatial heatmap with `imshow`.
+- Do not normalize, clip, aggregate, smooth, interpolate, or alter values.
+- Missing coordinates stay transparent; do not replace them with zero.
+- Use x_index and y_index as ordinal coordinates and label them as indices."""
+        spatial_requirement = f"""- The spatial grid is exactly width={width}, height={height}. Read these values
+  from grid_contract.json `spatialGrid`; do not infer X/Y dimensions from time
+  or depth bucket indices. Use the full ranges x=0..{width - 1} and
+  y=0..{height - 1} for every cell.
+- Use vectorized pandas/numpy reshaping such as pivot/pivot_table. Never use
+  iterrows, list.index, or Python loops over individual pixels.
+- After pivoting a cell, construct its complete array exactly by reindexing both
+  axes and converting once, e.g.
+  `pivoted.reindex(index=full_y, columns=full_x).to_numpy(dtype=float)`.
+  Never scatter-assign a 2D pivot with `arr[y_indices, x_indices] = ...`;
+  differently sized 1D index arrays do not form the required Cartesian grid.
+- Use imshow with array coordinates. Show no more than 6 readable ticks per axis;
+  never create one tick label for every x_index or y_index.
+- Build tick positions as an integer NumPy array and index coordinate labels
+  through `np.asarray(full_x)[x_ticks]` / `np.asarray(full_y)[y_ticks]`.
+  A Python range or list cannot be indexed by a NumPy array."""
     layout_requirement = (
         "- Use a compact 6x4 inch figure and let the chart fill the panel. "
         "Do not reserve a colorbar margin."
@@ -178,30 +299,15 @@ Their original instruction is:
 {request.rawIntent or "Compare the distribution across all cells."}
 
 Hard requirements:
+- Open every JSON/text file explicitly with `encoding='utf-8'`; never rely on the
+  Windows default encoding.
 - Render every requested cell in one figure using the declared row/column order.
-- Use one shared colormap and the exact shared range
+- Use the exact shared range
   [{result.shared_minimum}, {result.shared_maximum}] {result.unit}.
 {colorbar_requirement}
 {layout_requirement}
-- Do not normalize, clip, aggregate, smooth, interpolate, or alter values.
-- Missing coordinates stay transparent; do not replace them with zero.
-- Use x_index and y_index as ordinal coordinates and label them as indices.
-- The spatial grid is exactly width={width}, height={height}. Read these values
-  from grid_contract.json `spatialGrid`; do not infer X/Y dimensions from time
-  or depth bucket indices. Use the full ranges x=0..{width - 1} and
-  y=0..{height - 1} for every cell.
-- Use vectorized pandas/numpy reshaping such as pivot/pivot_table. Never use
-  iterrows, list.index, or Python loops over individual pixels.
-- After pivoting a cell, construct its complete array exactly by reindexing both
-  axes and converting once, e.g.
-  `pivoted.reindex(index=full_y, columns=full_x).to_numpy(dtype=float)`.
-  Never scatter-assign a 2D pivot with `arr[y_indices, x_indices] = ...`;
-  differently sized 1D index arrays do not form the required Cartesian grid.
-- Use imshow with array coordinates. Show no more than 6 readable ticks per axis;
-  never create one tick label for every x_index or y_index.
-- Build tick positions as an integer NumPy array and index coordinate labels
-  through `np.asarray(full_x)[x_ticks]` / `np.asarray(full_y)[y_ticks]`.
-  A Python range or list cannot be indexed by a NumPy array.
+{chart_requirement}
+{spatial_requirement}
 - Save the image to the exact filename requested by the outer MatPlotAgent
   generation prompt. Do not hardcode final.png, initial.png, or a candidate name.
 - Save chart_result.json containing the used cell order, colormap, minimum,

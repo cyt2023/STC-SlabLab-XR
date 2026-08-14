@@ -29,6 +29,17 @@ function Test-S4DService {
 if (-not (Test-MatPlotAgent)) {
     $env:MATPLOT_API_HOST = '127.0.0.1'
     $env:MATPLOT_API_PORT = '8010'
+    # Full Matrix code generation is text-only. Keep the fast code model
+    # independent from the vision model used later for the Findings digest.
+    if (-not $env:MATPLOT_CODE_MODEL) {
+        $env:MATPLOT_CODE_MODEL = 'qwen-flash'
+    }
+    if (-not $env:MATPLOT_SUMMARY_MODEL) {
+        $env:MATPLOT_SUMMARY_MODEL = 'qwen-vl-max'
+    }
+    # A 3x3 Full Matrix consists of nine independent MatPlotAgent jobs.
+    # Run them together on the PC; Quest still receives each texture lazily.
+    $env:MATPLOT_MAX_CONCURRENT = '9'
     Start-Process -FilePath $python -ArgumentList 'api_server.py' -WorkingDirectory $matPlotRoot -WindowStyle Hidden
 
     $ready = $false
@@ -45,6 +56,12 @@ if (-not (Test-MatPlotAgent)) {
 }
 
 if (-not (Test-S4DService)) {
+    $env:S4D_MATPLOT_SUBMIT_CONCURRENCY = '9'
+    # Keep Quest voice input usable even when the cloud speech account has no
+    # remaining quota. The multilingual base model is cached on this PC after
+    # its first use and handles both Chinese and English task prompts.
+    $env:VOICE_LOCAL_FIRST = '1'
+    $env:VOICE_LOCAL_MODEL = 'base'
     Start-Process -FilePath $python `
         -ArgumentList '-m', 'uvicorn', 'Services.S4DAnalysisService.app:app', '--host', '127.0.0.1', '--port', '8020' `
         -WorkingDirectory $PSScriptRoot `
